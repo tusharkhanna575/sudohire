@@ -12,6 +12,8 @@ dependencies = [
     "uvicorn[standard]",
     "pydantic-settings",
     "python-dotenv",
+    "pymupdf",
+    "python-multipart",
 ]
 
 [project.optional-dependencies]
