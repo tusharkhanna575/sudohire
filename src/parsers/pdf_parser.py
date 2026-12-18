@@ -1,5 +1,4 @@
-
-import fitz
+import pymupdf
 
 
 class PDFParser:
@@ -7,7 +6,7 @@ class PDFParser:
 
     def extract_text(self, file_bytes: bytes) -> tuple[str, int]:
         try:
-            with fitz.open(stream=file_bytes, filetype="pdf") as document:
+            with pymupdf.open(stream=file_bytes, filetype="pdf") as document:
                 if document.is_encrypted:
                     raise ValueError("Password-protected PDFs are not supported")
 

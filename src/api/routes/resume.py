@@ -1,5 +1,5 @@
-
 import logging
+from typing import Annotated
 
 from fastapi import APIRouter, File, HTTPException, UploadFile, status
 
@@ -20,7 +20,7 @@ resume_service = ResumeService()
     status_code=status.HTTP_200_OK,
 )
 async def extract_resume(
-    file: UploadFile = File(...),
+    file: Annotated[UploadFile, File()],
 ):
     """Upload a PDF resume and extract its text."""
 
@@ -54,10 +54,11 @@ async def extract_resume(
             file_bytes=file_bytes,
         )
 
+        # Never log the filename or content: both can identify the candidate.
         logger.info(
-            "Resume extracted successfully | filename=%s | pages=%d",
-            result.filename,
+            "Resume extracted successfully | pages=%d | characters=%d",
             result.page_count,
+            result.character_count,
         )
 
         return result
