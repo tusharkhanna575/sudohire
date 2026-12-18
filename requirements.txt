@@ -1,1 +1,8 @@
+# Runtime dependencies. Keep in sync with [project].dependencies in pyproject.toml.
+# Dev tools (pytest, httpx, ruff): pip install -e ".[dev]"
 fastapi
+uvicorn[standard]
+pydantic-settings
+python-dotenv
+pymupdf>=1.24
+python-multipart

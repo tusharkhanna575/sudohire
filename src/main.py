@@ -1,9 +1,8 @@
 from fastapi import FastAPI
 
 from api.routes.health import router as health_router
-from api.routes.resume import router as resume_router
 from api.routes.job_description import router as jd_router
-
+from api.routes.resume import router as resume_router
 from core.config import get_settings
 from core.exceptions import register_exception_handlers
 from core.logging import setup_logging
