@@ -17,7 +17,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "httpx", "ruff"]
+dev = ["pytest", "httpx", "ruff", "pylint"]
 
 [tool.setuptools]
 package-dir = {"" = "src"}
@@ -33,3 +33,30 @@ pythonpath = ["src"]
 line-length = 100
 target-version = "py310"
 src = ["src"]
+
+[tool.pylint.main]
+# Score covers application code; Ruff already lints tests and style.
+source-roots = ["src"]
+py-version = "3.10"
+fail-under = 0
+
+[tool.pylint.format]
+max-line-length = 100
+
+[tool.pylint."messages control"]
+# Ruff (lint + format) owns these; disabling them avoids double-reporting.
+disable = [
+    "line-too-long",
+    "trailing-whitespace",
+    "missing-final-newline",
+    "trailing-newlines",
+    "unused-import",
+    "unused-variable",
+    "undefined-variable",
+    # Pydantic models and small value objects legitimately have few methods.
+    "too-few-public-methods",
+]
+
+[tool.pylint.typecheck]
+# PyMuPDF sets Document.is_encrypted at runtime, so static inference misses it.
+generated-members = ["is_encrypted"]
