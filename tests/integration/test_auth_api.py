@@ -8,7 +8,7 @@ overridden as in test_analysis_api.
 import logging
 
 import pytest
-from conftest import JD_TEXT, fake_factory, make_pdf, scripted_provider
+from analysis_fakes import JD_TEXT, fake_factory, make_pdf, scripted_provider
 from fastapi.testclient import TestClient
 
 from api import dependencies

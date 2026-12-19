@@ -5,7 +5,7 @@ import logging
 import threading
 
 import pytest
-from conftest import (
+from analysis_fakes import (
     JD_TEXT,
     REAL_BULLET,
     RESUME_REPLY,

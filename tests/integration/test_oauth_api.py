@@ -6,7 +6,7 @@ fixed test user unless a test switches users.
 """
 
 import pytest
-from conftest import JD_TEXT, fake_factory, make_pdf, scripted_provider
+from analysis_fakes import JD_TEXT, fake_factory, make_pdf, scripted_provider
 from fake_google_oauth import REDIRECT_URI, FakeGoogle, oauth_settings
 from fastapi.testclient import TestClient
 

@@ -22,7 +22,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "httpx", "ruff", "pylint"]
+dev = ["pytest", "pytest-cov", "httpx", "ruff", "pylint"]
 
 [tool.setuptools]
 package-dir = {"" = "src"}
@@ -32,9 +32,29 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src", "frontend"]
+pythonpath = ["src", "frontend", "tests/support"]
+addopts = ["--strict-markers", "-ra"]
 markers = [
+    "unit: one module in isolation (set automatically for tests/unit)",
+    "integration: FastAPI app, auth and analysis workflow (set automatically for tests/integration)",
+    "contract: interfaces other code relies on (set automatically for tests/contract)",
+    "frontend: Streamlit frontend (set automatically for */frontend)",
     "real_auth: run with the real get_current_user instead of the default test user",
+]
+
+[tool.coverage.run]
+source = ["src", "frontend"]
+branch = true
+
+[tool.coverage.report]
+# Line + branch coverage measured 94.3% on 2026-12-19 (step 15). The floor sits
+# just under it: raise it as coverage grows, never lower it to make CI pass.
+fail_under = 93
+show_missing = true
+skip_covered = true
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "if __name__ == .__main__.:",
 ]
 
 [tool.ruff]

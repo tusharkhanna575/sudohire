@@ -8,7 +8,7 @@ handlers run, with no network calls.
 import logging
 
 import pytest
-from conftest import JD_TEXT, fake_factory, make_pdf, scripted_provider
+from analysis_fakes import JD_TEXT, fake_factory, make_pdf, scripted_provider
 from fastapi.testclient import TestClient
 
 from main import app

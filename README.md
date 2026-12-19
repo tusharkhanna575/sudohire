@@ -94,9 +94,35 @@ a crafted document cannot inject links or images into the page.
 
 ```bash
 pip install -e ".[dev]" -r frontend/requirements.txt
-pytest tests/frontend
+pytest -m frontend
 ```
 
-`tests/frontend/test_app_render.py` runs the real app headlessly with
-Streamlit's `AppTest` (signed-in user seeded, Firebase and API calls stubbed)
-and is skipped when Streamlit is not installed.
+`tests/integration/frontend/test_app_render.py` runs the real app headlessly
+with Streamlit's `AppTest` (signed-in user seeded, Firebase and API calls
+stubbed) and is skipped when Streamlit is not installed.
+
+## Testing
+
+```bash
+pip install -e ".[dev]" -r frontend/requirements.txt
+pytest --cov                    # everything, with the coverage floor
+pytest -m unit                  # one layer: unit, integration, contract or frontend
+ruff check .
+```
+
+| Folder | What it covers |
+| --- | --- |
+| `tests/unit/` | One module at a time: PDF parser, resume service, skills engine, scorer, prompts, JSON parsing, provider adapters and factory, Firebase token checks, OAuth service, config. Frontend modules in `unit/frontend/`. |
+| `tests/integration/` | The FastAPI app end to end: health, resume and JD routes, Firebase auth, the Google OAuth flow, the analysis service and route. The Streamlit app in `integration/frontend/`. |
+| `tests/contract/` | Interfaces other code relies on: every `AIProvider` adapter, the API route list, error envelope and response models, and the frontend client against the real API. |
+| `tests/support/` | Shared helpers: fake Google OAuth server, scripted LLM replies, in-memory PDF builders, the network guard. |
+
+Each test is marked with its layer automatically from its folder. Tests make
+no network calls: `tests/support/network_guard.py` fails any connection or
+DNS lookup to a non-loopback host, and clears proxy variables so a local
+proxy cannot be used to get around it. Every PDF is generated in memory and
+every LLM reply is scripted, so no real resume is used.
+
+Coverage (line and branch, `src/` and `frontend/`) must stay at or above the
+`fail_under` floor in `pyproject.toml`. The `Tests` workflow runs Ruff and
+pytest with coverage on every pull request to `dev` and `main`.
