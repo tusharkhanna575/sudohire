@@ -1,12 +1,15 @@
 """Contract every AIProvider implementation must meet.
 
-Steps 9 and 10 add the Vertex AI and Bedrock adapters to PROVIDER_CASES,
-with their SDK clients mocked, so the same checks run against each one.
+Each adapter is added to PROVIDER_CASES with its vendor API faked, so the
+same checks run against each one. Vertex AI runs the real google-genai
+client over an httpx.MockTransport (no network). Step 10 adds Bedrock.
 """
 
 import inspect
 
+import httpx
 import pytest
+from google.genai import types
 
 import providers.exceptions as exc_module
 from prompts import build_jd_extraction_prompt
@@ -18,14 +21,48 @@ from providers import (
     ProviderMalformedOutputError,
     ProviderTimeoutError,
 )
+from providers.credentials import VertexCredentials
 from providers.fake import FakeProvider
+from providers.vertex_ai import VertexAIProvider
 from schemas.llm_outputs import JobProfile
 
 JD_REPLY = '{"title": "Backend Engineer", "seniority": "mid", "responsibilities": []}'
 
+
+def _vertex_provider(replies):
+    """Vertex AI adapter whose HTTP layer replays the scripted replies."""
+    script = list(replies)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        reply = script.pop(0) if len(script) > 1 else script[0]
+        if isinstance(reply, TimeoutError):
+            raise httpx.ReadTimeout("scripted timeout", request=request)
+        if isinstance(reply, BaseException):
+            raise reply
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {"role": "model", "parts": [{"text": reply}]},
+                        "finishReason": "STOP",
+                    }
+                ]
+            },
+        )
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    return VertexAIProvider(
+        VertexCredentials(access_token="ya29.contract-token", project_id="contract-project"),
+        model="gemini-contract",
+        http_options=types.HttpOptions(httpx_client=http),
+    )
+
+
 # Each case: a function that builds the provider from a list of scripted replies.
 PROVIDER_CASES = {
     "fake": lambda replies: FakeProvider(replies),
+    "vertex_ai": _vertex_provider,
 }
 
 

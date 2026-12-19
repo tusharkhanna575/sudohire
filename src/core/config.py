@@ -34,6 +34,10 @@ class Settings(BaseSettings):
 
     max_jd_length: int = 20_000
 
+    # AI providers
+    # Gemini model on Vertex AI. It must be offered in the user's chosen region.
+    vertex_model: str = "gemini-3.8-flash"
+
 
 @lru_cache
 def get_settings() -> Settings:
