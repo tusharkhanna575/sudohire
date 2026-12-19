@@ -32,7 +32,7 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "frontend"]
 markers = [
     "real_auth: run with the real get_current_user instead of the default test user",
 ]
@@ -40,7 +40,7 @@ markers = [
 [tool.ruff]
 line-length = 100
 target-version = "py310"
-src = ["src"]
+src = ["src", "frontend"]
 
 [tool.pylint.main]
 # Score covers application code; Ruff already lints tests and style.
