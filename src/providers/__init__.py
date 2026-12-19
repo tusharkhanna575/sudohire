@@ -5,6 +5,7 @@
 - credentials: the user's per-request Vertex AI token, kept as a secret
 - factory: picks and builds a provider by name
 - vertex_ai: Gemini on Vertex AI with the user's OAuth token (google-genai)
+- bedrock: Amazon Bedrock Converse with the Lambda's IAM role (boto3)
 - fake: offline scripted provider for tests
 """
 
@@ -15,6 +16,7 @@ from providers.base import (
     ProviderName,
     TokenUsage,
 )
+from providers.bedrock import BedrockProvider
 from providers.credentials import VertexCredentials
 from providers.exceptions import (
     ProviderAuthError,
@@ -30,6 +32,7 @@ from providers.vertex_ai import VertexAIProvider
 
 __all__ = [
     "AIProvider",
+    "BedrockProvider",
     "GenerationRequest",
     "GenerationResponse",
     "ProviderAuthError",

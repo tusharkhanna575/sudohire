@@ -37,6 +37,18 @@ class Settings(BaseSettings):
     # AI providers
     # Gemini model on Vertex AI. It must be offered in the user's chosen region.
     vertex_model: str = "gemini-3.8-flash"
+    # Bedrock model or inference profile id (BEDROCK_MODEL). The default is
+    # Claude Haiku 5.5 through the US geo inference profile; use the eu., jp.,
+    # au., in., ca. or global. profile that matches the deployment region.
+    bedrock_model: str = "us.anthropic.claude-haiku-5-5"
+    # None: boto3 uses AWS_REGION, which Lambda sets.
+    bedrock_region: str | None = None
+    bedrock_connect_timeout_seconds: float = Field(default=5.0, gt=0)
+    # A new JSON schema can take Bedrock up to ~90 s to compile on first use;
+    # later calls reuse the cached grammar for 24 h.
+    bedrock_read_timeout_seconds: float = Field(default=60.0, gt=0)
+    # Constrain Bedrock replies to the prompt's JSON schema (outputConfig).
+    bedrock_structured_output: bool = True
 
 
 @lru_cache

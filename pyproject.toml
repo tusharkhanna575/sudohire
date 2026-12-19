@@ -17,6 +17,7 @@ dependencies = [
     "google-genai>=3.0,<4",
     "google-auth>=2.40",
     "httpx",
+    "boto3>=1.45,<2",
 ]
 
 [project.optional-dependencies]
