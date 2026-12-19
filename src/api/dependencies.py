@@ -4,19 +4,25 @@ Authentication (step 12): get_current_user verifies the Firebase ID token in
 ``Authorization: Bearer <token>`` and returns the caller as an
 AuthenticatedUser. main.py puts it in front of every router except health.
 
-Credentials for Vertex AI (temporary, until step 13): the user's Google OAuth
-access token, Google Cloud project and region come in request headers. Step 13
-replaces this with the server-side PKCE flow. This is a separate credential
-from the Firebase ID token: signing in to sudohire grants no Vertex AI access.
+Credentials for Vertex AI (step 13): the user gets a Google OAuth access
+token through the PKCE flow (api.routes.auth, services.oauth_service). The
+Streamlit server keeps it in session memory and sends it with each Vertex AI
+request in X-Google-Access-Token, with the Google Cloud project and region in
+X-Vertex-Project and X-Vertex-Location. It cannot go in Authorization, which
+carries the Firebase ID token: signing in to sudohire grants no Vertex AI
+access, and the Google token proves nothing about who the user is.
 
-The token is wrapped in VertexCredentials (a SecretStr) straight away. Errors
-name the header that failed and never echo its value.
+get_vertex_credentials asks Google (tokeninfo) whether the token is still
+valid, was issued to sudohire's OAuth client and holds a Vertex AI scope. A
+bad or expired token is a 401 (GOOGLE_TOKEN_INVALID). The token is wrapped in
+VertexCredentials (a SecretStr) straight away. Errors name the header that
+failed and never echo its value.
 """
 
 import logging
 from typing import Annotated
 
-from fastapi import Depends, Header, HTTPException, status
+from fastapi import Depends, Form, Header, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import ValidationError
 
@@ -27,8 +33,14 @@ from core.security import (
     verify_firebase_token,
 )
 from providers.credentials import VertexCredentials
-from providers.factory import ProviderFactory, get_provider_factory
+from providers.factory import (
+    USER_TOKEN_PROVIDERS,
+    ProviderFactory,
+    get_provider_factory,
+    parse_provider_name,
+)
 from services.analysis_service import AnalysisService
+from services.oauth_service import GoogleOAuthService, get_oauth_service
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +92,7 @@ def get_current_user(
     ``app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(...)``.
 
     This proves identity only. It does not grant Vertex AI access; that needs
-    the user's own Google OAuth token (get_vertex_credentials, step 13).
+    the user's own Google OAuth token (get_vertex_credentials).
     """
     if credentials is None or not credentials.credentials.strip():
         raise _unauthorized("Authentication required", None)
@@ -101,19 +113,24 @@ CurrentUser = Annotated[AuthenticatedUser, Depends(get_current_user)]
 
 
 def get_vertex_credentials(
+    oauth: Annotated[GoogleOAuthService, Depends(get_oauth_service)],
+    provider: Annotated[str, Form(description="AI provider: vertex_ai or bedrock")],
     access_token: Annotated[str | None, Header(alias=TOKEN_HEADER)] = None,
     project_id: Annotated[str | None, Header(alias=PROJECT_HEADER)] = None,
     location: Annotated[str | None, Header(alias=LOCATION_HEADER)] = None,
 ) -> VertexCredentials | None:
-    """The caller's Vertex AI credentials, or None when no token header is sent.
+    """The caller's verified Vertex AI credentials, or None.
 
-    None is fine for Bedrock; the provider factory rejects it for Vertex AI
-    with a 401. A token sent without a project is a client error.
+    None when the chosen provider does not act as the user (Bedrock: the
+    headers are ignored and Google is not called) or when no token header is
+    sent; the provider factory rejects the latter for Vertex AI with a 401. A token sent without a project is a client error (400), checked
+    before the token so a malformed request costs no call to Google.
 
-    TODO(step 13): read the access token from the server-side OAuth session
-    created by the PKCE flow instead of a request header.
+    A plain def: the tokeninfo call blocks, so FastAPI runs this in a worker
+    thread. Raises InvalidAccessTokenError (401) for an invalid, expired or
+    foreign token and OAuthUnavailableError (503) when Google cannot answer.
     """
-    if not access_token:
+    if parse_provider_name(provider) not in USER_TOKEN_PROVIDERS or not access_token:
         return None
     if not project_id:
         raise HTTPException(
@@ -124,7 +141,7 @@ def get_vertex_credentials(
     if location:
         values["location"] = location.strip()
     try:
-        return VertexCredentials(**values)
+        credentials = VertexCredentials(**values)
     except ValidationError as exc:
         # Report header names only: the error's input value could be the token.
         bad = sorted({_FIELD_TO_HEADER.get(str(e["loc"][0]), "header") for e in exc.errors()})
@@ -132,6 +149,8 @@ def get_vertex_credentials(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Invalid header: {', '.join(bad)}",
         ) from None
+    oauth.verify_access_token(credentials.access_token)
+    return credentials
 
 
 def get_analysis_service(
