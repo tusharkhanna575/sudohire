@@ -1,4 +1,4 @@
-"""Shared fixtures for analysis tests: in-memory PDFs and a scripted FakeProvider.
+"""Analysis test doubles: synthetic documents, scripted LLM replies and a FakeProvider.
 
 Every document is synthetic and every LLM reply is scripted, so no real
 resume is used and nothing goes over the network.
@@ -6,14 +6,12 @@ resume is used and nothing goes over the network.
 
 import json
 
-import pymupdf
-import pytest
+from pdfs import build_pdf
 
 from core.config import Settings
 from providers.base import GenerationRequest, ProviderName
 from providers.factory import ProviderFactory
 from providers.fake import FakeProvider
-from services.analysis_service import AnalysisService
 
 RESUME_TEXT = (
     "Jane Doe - Python Backend Developer\n"
@@ -124,12 +122,7 @@ DEFAULT_REPLIES = {
 
 
 def make_pdf(text: str = RESUME_TEXT) -> bytes:
-    doc = pymupdf.open()
-    page = doc.new_page()
-    page.insert_text((72, 72), text, fontsize=10)
-    data = doc.tobytes()
-    doc.close()
-    return data
+    return build_pdf([text], fontsize=10)
 
 
 def scripted_provider(overrides: dict | None = None) -> FakeProvider:
@@ -174,13 +167,3 @@ def fast_settings(**overrides) -> Settings:
     }
     values.update(overrides)
     return Settings(**values)
-
-
-@pytest.fixture
-def make_service():
-    def _make(overrides: dict | None = None, settings: Settings | None = None):
-        provider = scripted_provider(overrides)
-        service = AnalysisService(fake_factory(provider), settings=settings or fast_settings())
-        return service, provider
-
-    return _make

@@ -29,6 +29,7 @@ dist/
 .coverage
 .coverage.*
 htmlcov/
+coverage.xml
 
 # Linting and type checking
 .ruff_cache/
