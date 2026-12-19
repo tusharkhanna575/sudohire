@@ -30,7 +30,8 @@ VERTEX_HEADERS = {
 
 
 @pytest.fixture
-def client():
+def client(fake_google):
+    fake_google.add_token(TOKEN)
     with TestClient(app) as test_client:
         yield test_client
     app.dependency_overrides.clear()

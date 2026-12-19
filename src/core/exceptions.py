@@ -8,6 +8,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from providers.exceptions import ProviderError, ProviderRateLimitError
 from services.analysis_service import AnalysisInputError
+from services.oauth_service import InvalidAccessTokenError, OAuthError
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +86,34 @@ def register_exception_handlers(app: FastAPI) -> None:
                 "retryable": exc.retryable,
             },
             headers=headers or None,
+        )
+
+    @app.exception_handler(OAuthError)
+    async def oauth_exception_handler(
+        request: Request,
+        exc: OAuthError,
+    ):
+        # Messages are fixed text; reason is a fixed code. No token, code or
+        # Google error_description ever reaches the log or the response.
+        logger.info(
+            "Google OAuth error | path=%s | code=%s | reason=%s",
+            request.url.path,
+            exc.code,
+            exc.reason,
+        )
+        headers = None
+        if isinstance(exc, InvalidAccessTokenError):
+            # RFC 6750 challenge for the Google token, distinct from the
+            # Firebase "sudohire" realm, so the client re-runs Google sign-in.
+            headers = {"WWW-Authenticate": 'Bearer realm="google-vertex-ai", error="invalid_token"'}
+        return JSONResponse(
+            status_code=exc.http_status,
+            content={
+                "success": False,
+                "error": exc.code,
+                "message": str(exc),
+            },
+            headers=headers,
         )
 
     @app.exception_handler(Exception)
