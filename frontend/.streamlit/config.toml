@@ -1,0 +1,13 @@
+[server]
+# Hard cap on uploads, in MB. Matches MAX_RESUME_SIZE_MB; the app checks again.
+maxUploadSize = 5
+# Keep Streamlit's CSRF protection for uploads (default, stated for clarity).
+enableXsrfProtection = true
+
+[browser]
+gatherUsageStats = false
+
+[client]
+# Hide developer options such as "Clear cache" from end users.
+toolbarMode = "minimal"
+showErrorDetails = "none"
