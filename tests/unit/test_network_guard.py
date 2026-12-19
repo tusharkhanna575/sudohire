@@ -1,5 +1,6 @@
 """The test-suite network guard: real hosts are refused, loopback is not."""
 
+import os
 import socket
 
 import httpx
@@ -31,3 +32,9 @@ def test_loopback_allowed():
         server.listen(1)
         with socket.create_connection(server.getsockname(), timeout=1):
             pass
+
+
+def test_aws_credentials_are_fake_and_metadata_lookup_is_off():
+    assert os.environ["AWS_ACCESS_KEY_ID"] == "testing"
+    assert os.environ["AWS_EC2_METADATA_DISABLED"] == "true"
+    assert "AWS_PROFILE" not in os.environ
