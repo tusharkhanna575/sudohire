@@ -5,14 +5,18 @@ The route only does HTTP work: it checks the upload's type and size while
 reading it (so an oversized file is never read whole), then hands bytes and
 text to AnalysisService in a worker thread, because the provider SDKs block.
 
+Authentication: main.py requires a verified Firebase ID token on this router
+(401 without one). That token identifies the user only; Vertex AI still needs
+the user's own Google OAuth credentials.
+
 Errors:
+- 401 missing, invalid, expired or revoked Firebase ID token; 503 when
+  authentication cannot be checked
 - 400 invalid document, provider name or credential header; 413 file too
   large; 415 not a PDF; 422 missing form field
 - provider errors map to their own status (401 auth, 429 throttled,
   502 malformed output, 503 unavailable, 504 timeout) via the handler in
   core.exceptions
-
-TODO(step 12): require a verified Firebase ID token on this route.
 """
 
 import logging
