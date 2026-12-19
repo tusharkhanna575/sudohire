@@ -50,6 +50,16 @@ class Settings(BaseSettings):
     # Constrain Bedrock replies to the prompt's JSON schema (outputConfig).
     bedrock_structured_output: bool = True
 
+    # Analysis pipeline time budget. API Gateway REST APIs cut a synchronous
+    # request at ~29 s, so the whole analysis must finish well inside that.
+    analysis_time_budget_seconds: float = Field(default=25.0, gt=0, le=28)
+    # Upper bound for any single LLM call; the remaining budget can lower it.
+    llm_call_timeout_seconds: float = Field(default=15.0, gt=0)
+    # Time kept back for the feedback call while the first LLM round runs.
+    feedback_reserve_seconds: float = Field(default=9.0, ge=0)
+    # Below this much remaining time an LLM call is skipped rather than started.
+    min_llm_call_seconds: float = Field(default=3.0, gt=0)
+
 
 @lru_cache
 def get_settings() -> Settings:
