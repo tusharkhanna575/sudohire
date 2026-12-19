@@ -8,10 +8,9 @@ credentials that provider needs before building it:
 - bedrock: runs with the Lambda's IAM role. User credentials are never passed
   to it, even when the caller has them.
 
-The default factory registers the Vertex AI adapter (step 9). Bedrock arrives
-in step 10; until then asking for it raises UnsupportedProviderError. Tests
-build a ProviderFactory with their own builders (for example one that returns
-FakeProvider).
+The default factory registers the Vertex AI adapter (step 9) and the Bedrock
+adapter (step 10). Tests build a ProviderFactory with their own builders (for
+example one that returns FakeProvider).
 """
 
 from collections.abc import Callable, Mapping
@@ -19,6 +18,7 @@ from dataclasses import dataclass
 
 from core.config import Settings, get_settings
 from providers.base import AIProvider, ProviderName
+from providers.bedrock import BedrockProvider
 from providers.credentials import VertexCredentials
 from providers.exceptions import ProviderAuthError, UnsupportedProviderError
 from providers.vertex_ai import VertexAIProvider
@@ -97,9 +97,22 @@ def build_vertex_ai(context: ProviderContext) -> AIProvider:
     return VertexAIProvider(context.vertex_credentials, model=context.settings.vertex_model)
 
 
+def build_bedrock(context: ProviderContext) -> AIProvider:
+    """Bedrock with the Lambda's IAM role. Only settings are read; never user credentials."""
+    settings = context.settings
+    return BedrockProvider(
+        model=settings.bedrock_model,
+        region=settings.bedrock_region,
+        connect_timeout_seconds=settings.bedrock_connect_timeout_seconds,
+        read_timeout_seconds=settings.bedrock_read_timeout_seconds,
+        structured_output=settings.bedrock_structured_output,
+    )
+
+
 #: Builders for the providers that are implemented.
 DEFAULT_BUILDERS: Mapping[ProviderName, ProviderBuilder] = {
     ProviderName.VERTEX_AI: build_vertex_ai,
+    ProviderName.BEDROCK: build_bedrock,
 }
 
 

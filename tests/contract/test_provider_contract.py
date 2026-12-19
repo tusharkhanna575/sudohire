@@ -1,14 +1,19 @@
 """Contract every AIProvider implementation must meet.
 
 Each adapter is added to PROVIDER_CASES with its vendor API faked, so the
-same checks run against each one. Vertex AI runs the real google-genai
-client over an httpx.MockTransport (no network). Step 10 adds Bedrock.
+same checks run against each one, with no network calls:
+
+- Vertex AI runs the real google-genai client over an httpx.MockTransport.
+- Bedrock runs a real boto3 bedrock-runtime client under botocore's Stubber,
+  which also validates each request against the Converse API model.
 """
 
 import inspect
 
+import boto3
 import httpx
 import pytest
+from botocore.stub import Stubber
 from google.genai import types
 
 import providers.exceptions as exc_module
@@ -21,6 +26,7 @@ from providers import (
     ProviderMalformedOutputError,
     ProviderTimeoutError,
 )
+from providers.bedrock import BedrockProvider
 from providers.credentials import VertexCredentials
 from providers.fake import FakeProvider
 from providers.vertex_ai import VertexAIProvider
@@ -59,10 +65,41 @@ def _vertex_provider(replies):
     )
 
 
+def _bedrock_provider(replies):
+    """Bedrock adapter whose boto3 client answers from a Stubber queue."""
+    client = boto3.client(
+        "bedrock-runtime",
+        region_name="us-east-1",
+        aws_access_key_id="contract",
+        aws_secret_access_key="contract",
+    )
+    stubber = Stubber(client)
+    for reply in replies:
+        if isinstance(reply, TimeoutError):
+            stubber.add_client_error(
+                "converse", service_error_code="ModelTimeoutException", http_status_code=408
+            )
+        elif isinstance(reply, BaseException):
+            raise TypeError("Bedrock contract cases script timeouts or text only")
+        else:
+            stubber.add_response(
+                "converse",
+                {
+                    "output": {"message": {"role": "assistant", "content": [{"text": reply}]}},
+                    "stopReason": "end_turn",
+                    "usage": {"inputTokens": 10, "outputTokens": 5, "totalTokens": 15},
+                    "metrics": {"latencyMs": 1},
+                },
+            )
+    stubber.activate()
+    return BedrockProvider(model="us.anthropic.claude-contract", client=client)
+
+
 # Each case: a function that builds the provider from a list of scripted replies.
 PROVIDER_CASES = {
     "fake": lambda replies: FakeProvider(replies),
     "vertex_ai": _vertex_provider,
+    "bedrock": _bedrock_provider,
 }
 
 

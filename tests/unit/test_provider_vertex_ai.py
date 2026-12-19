@@ -318,7 +318,7 @@ def test_default_factory_builds_vertex_with_configured_model(creds):
     assert provider.project_id == "my-gcp-project"
 
 
-def test_default_factory_registers_vertex_only():
+def test_default_factory_registers_vertex():
     from providers import ProviderName
 
-    assert get_provider_factory().available() == [ProviderName.VERTEX_AI]
+    assert ProviderName.VERTEX_AI in get_provider_factory().available()

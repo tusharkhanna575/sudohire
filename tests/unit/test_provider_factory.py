@@ -94,11 +94,9 @@ def test_unregistered_provider_is_unsupported(creds):
         factory.create("vertex_ai", vertex_credentials=creds)
 
 
-def test_default_factory_has_vertex_but_not_bedrock_yet():
+def test_default_factory_has_vertex_and_bedrock():
     factory = get_provider_factory()
-    assert factory.available() == [ProviderName.VERTEX_AI]
-    with pytest.raises(UnsupportedProviderError):
-        factory.create("bedrock")
+    assert factory.available() == [ProviderName.VERTEX_AI, ProviderName.BEDROCK]
 
 
 def test_credentials_hide_token(creds):
