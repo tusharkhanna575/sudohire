@@ -34,6 +34,16 @@ class Settings(BaseSettings):
 
     max_jd_length: int = 20_000
 
+    # Firebase Authentication (who the caller is; see core.security).
+    # The Firebase project id (FIREBASE_PROJECT_ID). Required to verify ID
+    # tokens; without it every protected route answers 503.
+    firebase_project_id: str | None = None
+    # Also check revocation and disabled users with the Firebase Auth API.
+    # Adds a network call per request and needs Google credentials (ADC).
+    firebase_check_revoked: bool = False
+    # Tolerance for clock drift when checking token iat/exp (SDK allows 0-60).
+    firebase_clock_skew_seconds: int = Field(default=5, ge=0, le=60)
+
     # AI providers
     # Gemini model on Vertex AI. It must be offered in the user's chosen region.
     vertex_model: str = "gemini-3.8-flash"
