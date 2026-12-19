@@ -8,10 +8,10 @@ credentials that provider needs before building it:
 - bedrock: runs with the Lambda's IAM role. User credentials are never passed
   to it, even when the caller has them.
 
-Concrete adapters arrive in steps 9 and 10 and register a builder here. Until
-then the default factory knows the names but raises UnsupportedProviderError.
-Tests build a ProviderFactory with their own builders (for example one that
-returns FakeProvider).
+The default factory registers the Vertex AI adapter (step 9). Bedrock arrives
+in step 10; until then asking for it raises UnsupportedProviderError. Tests
+build a ProviderFactory with their own builders (for example one that returns
+FakeProvider).
 """
 
 from collections.abc import Callable, Mapping
@@ -21,6 +21,7 @@ from core.config import Settings, get_settings
 from providers.base import AIProvider, ProviderName
 from providers.credentials import VertexCredentials
 from providers.exceptions import ProviderAuthError, UnsupportedProviderError
+from providers.vertex_ai import VertexAIProvider
 
 
 @dataclass(frozen=True)
@@ -87,6 +88,21 @@ class ProviderFactory:
         return builder(context)
 
 
+def build_vertex_ai(context: ProviderContext) -> AIProvider:
+    """Vertex AI Gemini as the signed-in user, in their own project and region."""
+    if context.vertex_credentials is None:  # the factory checks first; this guards direct use
+        raise ProviderAuthError(
+            "Connect your Google account to use Vertex AI", provider=ProviderName.VERTEX_AI.value
+        )
+    return VertexAIProvider(context.vertex_credentials, model=context.settings.vertex_model)
+
+
+#: Builders for the providers that are implemented.
+DEFAULT_BUILDERS: Mapping[ProviderName, ProviderBuilder] = {
+    ProviderName.VERTEX_AI: build_vertex_ai,
+}
+
+
 def get_provider_factory() -> ProviderFactory:
     """Factory with the production builders. FastAPI dependency; override it in tests."""
-    return ProviderFactory()
+    return ProviderFactory(DEFAULT_BUILDERS)
