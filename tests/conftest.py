@@ -26,6 +26,9 @@ Register a Vertex access token with ``fake_google.add_token(...)``.
 
 from pathlib import Path
 
+# Must come first: stops Settings and the Streamlit app reading local .env files.
+import settings_isolation  # noqa: F401  # isort: skip
+
 import network_guard
 import pytest
 from analysis_fakes import fake_factory, fast_settings, scripted_provider
