@@ -1,5 +1,7 @@
 """Settings validation: values from the environment are normalised or rejected early."""
 
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
@@ -53,3 +55,19 @@ def test_state_secret_is_hidden():
 def test_timeouts_must_be_positive(field):
     with pytest.raises(ValidationError):
         Settings(**{field: 0})
+
+
+def test_tests_ignore_a_local_env_file(tmp_path, monkeypatch):
+    # tests/support/settings_isolation.py: a developer's .env must not change results.
+    (tmp_path / ".env").write_text("DEBUG=true\nFIREBASE_PROJECT_ID=from-dotenv\n")
+    monkeypatch.chdir(tmp_path)
+
+    settings = Settings()
+
+    assert settings.debug is False
+    assert settings.firebase_project_id is None
+
+
+def test_env_example_keeps_debug_off():
+    example = Path(__file__).resolve().parents[2] / ".env.example"
+    assert "DEBUG=false" in example.read_text().splitlines()
