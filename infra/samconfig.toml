@@ -16,8 +16,7 @@ lint = true
 cached = true
 parallel = true
 
-[default.package.parameters]
-resolve_s3 = true
+# Both functions are images, so sam package needs no S3 bucket (no resolve_s3).
 
 [prod.global.parameters]
 stack_name = "sudohire-prod"

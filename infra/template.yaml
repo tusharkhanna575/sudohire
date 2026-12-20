@@ -105,10 +105,20 @@ Parameters:
     Default: ""
     Description: Optional email for alarm notifications (you must confirm the subscription).
 
+  UsePermissionsBoundary:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      Attach the permissions boundary ci-sudohire-<Stage>-lambda-boundary (created by
+      github-oidc.yaml) to the functions' roles. Must be true when the CI execution role
+      deploys: it may only create roles that carry this boundary.
+
 Conditions:
   StructuredOutput: !Equals [!Ref BedrockStructuredOutput, "true"]
   ApiAccessLogs: !Equals [!Ref EnableApiAccessLogs, "true"]
   HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, ""]]
+  HasPermissionsBoundary: !Equals [!Ref UsePermissionsBoundary, "true"]
 
 Globals:
   Function:
@@ -165,6 +175,10 @@ Resources:
       PackageType: Image
       ImageConfig:
         Command: [lambda_handler.handler]
+      PermissionsBoundary: !If
+        - HasPermissionsBoundary
+        - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/ci-sudohire-${Stage}-lambda-boundary
+        - !Ref AWS::NoValue
       # API Gateway gives up at 29 s. The app's analysis budget is 25 s, and the
       # function stops at 28 s so the client gets the app's JSON error, not a bare 504.
       Timeout: 28
@@ -255,6 +269,10 @@ Resources:
       PackageType: Image
       ImageConfig:
         Command: [warmup_handler.handler]
+      PermissionsBoundary: !If
+        - HasPermissionsBoundary
+        - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/ci-sudohire-${Stage}-lambda-boundary
+        - !Ref AWS::NoValue
       # Not behind API Gateway, so it can wait out a ~90 s first compile.
       Timeout: 300
       MemorySize: 512

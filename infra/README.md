@@ -122,7 +122,7 @@ REPO=$(aws cloudformation describe-stacks --stack-name sudohire-dev-ecr \
   --query "Stacks[0].Outputs[?OutputKey=='RepositoryUri'].OutputValue" --output text)
 aws ecr get-login-password | docker login --username AWS --password-stdin "${REPO%%/*}"
 sam build
-sam package --image-repository "$REPO" --resolve-s3 --output-template-file .aws-sam/packaged-dev.yaml
+sam package --image-repository "$REPO" --output-template-file .aws-sam/packaged-dev.yaml
 aws cloudformation deploy --template-file .aws-sam/packaged-dev.yaml --stack-name sudohire-dev \
   --capabilities CAPABILITY_IAM --parameter-overrides file://params/dev.json --tags project=sudohire stage=dev
 ```
@@ -155,6 +155,118 @@ aws lambda invoke --function-name "$(out WarmupFunctionName)" \
 Logs and traces: `sam logs --stack-name sudohire-dev --tail`, X-Ray in the
 CloudWatch console. Remove everything: `sam delete --stack-name sudohire-dev`
 (the SSM parameters stay until you delete them).
+
+## CI/CD (GitHub Actions, OIDC)
+
+`.github/workflows/deploy.yml` runs `deploy.sh` on GitHub. No AWS access keys
+are stored anywhere: each run asks GitHub for a short-lived OIDC token and
+trades it with STS for a role that only that stage's GitHub environment may
+assume.
+
+| Event | Stage | Gate |
+| --- | --- | --- |
+| Push (merged PR) to `dev` | `dev` | Ruff, Pytest, CodeQL already passed on the PR |
+| Push (merged PR) to `main` | `prod` | Same, plus a reviewer approves the `prod` environment |
+| Actions > Deploy > Run workflow | chosen | `prod` runs only from `main`; tick "dry run" to get a change set and change nothing |
+
+Only changes under `src/`, `infra/`, `requirements.txt`, `Dockerfile`,
+`.dockerignore` or the workflow itself trigger a deploy. The job runs on a
+native arm64 runner (`ubuntu-24.04-arm`), so the image builds without QEMU,
+then smoke-tests `/api/v1/health` and writes the API URL to the run summary.
+Runs for one stage queue instead of cancelling each other, so a CloudFormation
+update is never cut off.
+
+### Who can do what (`github-oidc.yaml`, one stack per stage)
+
+```
+GitHub job in environment "dev" ──OIDC token──> STS
+  └─> ci-sudohire-dev-github-deploy   push image to ECR repo sudohire-dev, create/execute change sets
+        │                             on sudohire-dev and sudohire-dev-ecr, invoke the warm-up. Nothing else.
+        └─ passes ─> ci-sudohire-dev-cfn-exec   CloudFormation builds the stack's resources with it,
+                       │                        only ones named sudohire-dev-*
+                       └─ every role it creates must carry ─> ci-sudohire-dev-lambda-boundary
+                                                             (logs, X-Ray, Bedrock invoke, /sudohire/dev/* SSM)
+```
+
+- **Trust**: `sub` must equal `repo:tusharkhanna575/sudohire:environment:<stage>`
+  and `aud` must be `sts.amazonaws.com` (`StringEquals`, no wildcards). A
+  fork, another repository, a pull request run or the other stage's
+  environment gets no credentials.
+- **Two roles**: the GitHub role cannot create Lambda functions, IAM roles or
+  anything else directly. It can only hand a change set to CloudFormation,
+  and IAM refuses a change set that does not name the execution role
+  (`cloudformation:RoleArn` condition).
+- **Permissions boundary**: the execution role can create IAM roles (the
+  Lambda roles), which is normally a path to admin. It may only create roles
+  that carry the boundary, and may not remove it, so whatever a template
+  attaches, a Lambda role can never do more than the boundary allows. The app
+  template attaches it when `UsePermissionsBoundary=true` (set in both
+  parameter files).
+- **Names**: app resources are `sudohire-<stage>-*`; CI resources are `ci-*`.
+  The execution role's IAM rights match only the first pattern, so it cannot
+  edit itself, the GitHub role or the boundary. The dev roles cannot touch
+  prod and the reverse.
+- **Known widening**: API Gateway ARNs hold a random API id rather than a
+  name, so the REST API statement covers REST APIs in the Region, not just
+  this stage's. A few `Describe*`/`List*` calls IAM only authorizes on `*`.
+- `tests/unit/test_infra_ci.py` pins all of the above, and that only the
+  deploy job gets `id-token: write`.
+
+### One-time setup
+
+Do these once, as an AWS admin and a repository admin. Steps 2 and 3 of
+"One-time setup" above (Bedrock access, SSM secrets) apply per stage too.
+
+1. **Fill the parameter files.** Replace `change-me` values in
+   `infra/params/dev.json` and `prod.json` (Firebase project id, OAuth client
+   id, Streamlit URL) and merge them by PR. `deploy.sh` refuses placeholders.
+2. **Create the CI roles**, from the repo root, with admin credentials and the
+   Region you deploy to. Check whether the account already has a GitHub OIDC
+   provider first: `aws iam list-open-id-connect-providers`. If it lists
+   `token.actions.githubusercontent.com`, use `CreateOidcProvider=false` for
+   dev as well.
+
+   ```bash
+   aws cloudformation deploy --template-file infra/github-oidc.yaml \
+     --stack-name ci-sudohire-dev-github-oidc --capabilities CAPABILITY_NAMED_IAM \
+     --parameter-overrides Stage=dev CreateOidcProvider=true
+   aws cloudformation deploy --template-file infra/github-oidc.yaml \
+     --stack-name ci-sudohire-prod-github-oidc --capabilities CAPABILITY_NAMED_IAM \
+     --parameter-overrides Stage=prod CreateOidcProvider=false
+
+   for s in dev prod; do aws cloudformation describe-stacks --stack-name ci-sudohire-$s-github-oidc \
+     --query "Stacks[0].Outputs[].[OutputKey,OutputValue]" --output table; done
+   ```
+
+   Deploy these before any app deploy, local ones included: the parameter
+   files turn the permissions boundary on, and creating a Lambda role with a
+   boundary that does not exist fails.
+3. **GitHub environments** (Settings > Environments):
+   - `dev`: Deployment branches and tags > Selected branches > `dev`.
+     Environment variables: `AWS_DEPLOY_ROLE_ARN` = dev `DeployRoleArn`,
+     `CFN_EXECUTION_ROLE_ARN` = dev `ExecutionRoleArn`.
+   - `prod`: Required reviewers > yourself; leave "Prevent self-review" off
+     (you are the only reviewer). Deployment branches > Selected branches >
+     `main`. The same two variables with the prod outputs.
+4. **Switch it on**: Settings > Secrets and variables > Actions > Variables >
+   repository variable `AWS_REGION` (for example `us-east-1`). Until it
+   exists the deploy job is skipped, not failed.
+5. **First run**: Actions > Deploy > Run workflow > branch `dev`, stage `dev`,
+   dry run ticked. Then run it again without dry run, or merge a PR into `dev`.
+
+Role ARNs and the Region are not secrets, so they are variables, not secrets.
+
+### When a deploy fails
+
+- **"Not authorized to perform sts:AssumeRoleWithWebIdentity"**: the
+  environment name, repository or branch rule does not match the role's trust
+  policy, or the `AWS_DEPLOY_ROLE_ARN` variable is on the wrong environment.
+- **AccessDenied inside CloudFormation events**: the execution role lacks a
+  permission for a new resource type. Add it to `github-oidc.yaml`, scoped to
+  `sudohire-${Stage}-*`, and redeploy that stack by hand.
+- **Stack in `ROLLBACK_COMPLETE`** (a first create failed): the GitHub role
+  cannot delete stacks, on purpose. Delete it by hand
+  (`aws cloudformation delete-stack --stack-name sudohire-dev`) and rerun.
 
 ## Running the Streamlit frontend
 

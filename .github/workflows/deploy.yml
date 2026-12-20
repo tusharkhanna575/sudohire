@@ -1,0 +1,137 @@
+name: Deploy
+
+# Builds the Lambda image and deploys it with infra/deploy.sh.
+#   push to dev   -> stage dev  (GitHub environment "dev")
+#   push to main  -> stage prod (GitHub environment "prod": waits for a reviewer's approval)
+#   manual run    -> pick the stage; optional dry run (change set only, nothing changes)
+#
+# AWS access is OIDC only: the job asks GitHub for a short-lived token and trades it
+# for the environment's deploy role (infra/github-oidc.yaml). No AWS keys are stored.
+# Branch protection runs Ruff, Pytest and CodeQL before anything reaches dev or main.
+#
+# Setup (once): infra/README.md, "CI/CD". Until the repository variable AWS_REGION is
+# set, the deploy job is skipped instead of failing.
+
+on:
+  push:
+    branches: [ "dev", "main" ]
+    # Only changes that alter what runs on AWS. Frontend, tests and docs do not.
+    paths:
+      - "src/**"
+      - "requirements.txt"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "infra/**"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: Stage to deploy (prod only runs from main)
+        type: choice
+        options: [ "dev", "prod" ]
+        default: dev
+      dry_run:
+        description: Dry run (create a change set to review, do not execute it)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Pick stage
+    runs-on: ubuntu-latest
+    outputs:
+      stage: ${{ steps.pick.outputs.stage }}
+    steps:
+      - id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_STAGE: ${{ inputs.stage }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          if [[ "$EVENT" == "workflow_dispatch" ]]; then
+            stage="$INPUT_STAGE"
+          elif [[ "$BRANCH" == "main" ]]; then
+            stage=prod
+          else
+            stage=dev
+          fi
+          [[ "$stage" == "dev" || "$stage" == "prod" ]] || { echo "unknown stage: $stage" >&2; exit 1; }
+          echo "stage=$stage" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    name: Deploy (${{ needs.plan.outputs.stage }})
+    needs: plan
+    if: vars.AWS_REGION != ''
+    # Native arm64 runner: the image is arm64, so no QEMU emulation.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    # The environment's rules gate the job: "dev" accepts the dev branch, "prod" accepts
+    # main and needs a reviewer. The deploy role trusts only this environment's token.
+    environment:
+      name: ${{ needs.plan.outputs.stage }}
+      url: ${{ steps.smoke.outputs.health_url }}
+    concurrency:
+      group: deploy-${{ needs.plan.outputs.stage }}
+      cancel-in-progress: false  # never interrupt a CloudFormation update
+    permissions:
+      contents: read
+      id-token: write  # OIDC token for AWS; this job only
+    env:
+      STAGE: ${{ needs.plan.outputs.stage }}
+      SAM_CLI_VERSION: "1.175.0"
+      SAM_CLI_TELEMETRY: "0"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install SAM CLI
+        run: pip install "aws-sam-cli==${SAM_CLI_VERSION}"
+
+      - name: Check AWS CLI v2
+        run: |
+          if ! aws --version 2>/dev/null | grep -q '^aws-cli/2'; then
+            curl -sSfL "https://awscli.amazonaws.com/awscli-exe-linux-aarch64.zip" -o /tmp/awscliv2.zip
+            unzip -q /tmp/awscliv2.zip -d /tmp
+            sudo /tmp/aws/install --update
+          fi
+          aws --version
+
+      - name: Sign in to AWS (OIDC)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: sudohire-${{ needs.plan.outputs.stage }}-${{ github.run_id }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Build, push and deploy
+        env:
+          CFN_EXECUTION_ROLE_ARN: ${{ vars.CFN_EXECUTION_ROLE_ARN }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          args=("$STAGE")
+          if [[ "$DRY_RUN" == "true" ]]; then args+=(--dry-run); fi
+          infra/deploy.sh "${args[@]}"
+
+      - name: Smoke test
+        id: smoke
+        if: github.event_name != 'workflow_dispatch' || !inputs.dry_run
+        run: |
+          health_url="$(aws cloudformation describe-stacks --stack-name "sudohire-${STAGE}" \
+            --query "Stacks[0].Outputs[?OutputKey=='HealthUrl'].OutputValue" --output text)"
+          echo "health_url=$health_url" >> "$GITHUB_OUTPUT"
+          curl -sS --fail --retry 5 --retry-delay 5 --retry-all-errors --max-time 30 "$health_url"
+          echo
+          {
+            echo "### Deployed sudohire-${STAGE}"
+            echo ""
+            echo "- Commit: \`${GITHUB_SHA::7}\`"
+            echo "- API base URL: ${health_url%/api/v1/health}"
+            echo "- Health: ${health_url}"
+          } >> "$GITHUB_STEP_SUMMARY"

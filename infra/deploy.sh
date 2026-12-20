@@ -17,8 +17,13 @@
 #   6. Invokes the Bedrock warm-up function, if the stack has one.
 #
 # Needs: Docker (with arm64 emulation on x86 hosts), SAM CLI, AWS CLI v2 and
-# credentials for the target account. Secrets are not handled here: they are
-# SSM SecureString parameters (see infra/README.md).
+# credentials for the target account.
+#
+# CFN_EXECUTION_ROLE_ARN (optional): CloudFormation creates the stacks' resources with
+# this role instead of the caller's own permissions. The CI deploy role
+# (infra/github-oidc.yaml) may only deploy this way; .github/workflows/deploy.yml sets it.
+#
+# Secrets are not handled here: they are SSM SecureString parameters (see infra/README.md).
 set -euo pipefail
 
 usage() { echo "usage: $0 dev|prod [--dry-run]" >&2; exit 2; }
@@ -36,6 +41,11 @@ params="params/${stage}.json"
 stack="sudohire-${stage}"
 ecr_stack="${stack}-ecr"
 packaged=".aws-sam/packaged-${stage}.yaml"
+# The ${a[@]+...} form below keeps an empty array safe under set -u in bash 3.2 (macOS).
+role_args=()
+if [[ -n "${CFN_EXECUTION_ROLE_ARN:-}" ]]; then
+  role_args=(--role-arn "$CFN_EXECUTION_ROLE_ARN")
+fi
 
 if grep -q 'change-me' "$params"; then
   echo "Fill in the change-me values in infra/${params} first." >&2
@@ -51,12 +61,13 @@ sam validate --lint
 
 aws cloudformation deploy --template-file ecr.yaml --stack-name "$ecr_stack" \
   --parameter-overrides "Stage=${stage}" --tags project=sudohire stage="$stage" \
-  --no-fail-on-empty-changeset
+  --no-fail-on-empty-changeset ${role_args[@]+"${role_args[@]}"}
 repo="$(output "$ecr_stack" RepositoryUri)"
 aws ecr get-login-password | docker login --username AWS --password-stdin "${repo%%/*}"
 
 sam build
-sam package --image-repository "$repo" --resolve-s3 --output-template-file "$packaged"
+# Image-only template: nothing goes to S3, so no SAM-managed bucket is needed.
+sam package --image-repository "$repo" --output-template-file "$packaged"
 
 deploy_args=(
   --template-file "$packaged"
@@ -65,6 +76,7 @@ deploy_args=(
   --parameter-overrides "file://${params}"
   --tags project=sudohire stage="$stage"
   --no-fail-on-empty-changeset
+  ${role_args[@]+"${role_args[@]}"}
 )
 if $dry_run; then
   aws cloudformation deploy "${deploy_args[@]}" --no-execute-changeset

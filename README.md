@@ -9,6 +9,11 @@ The API deploys with AWS SAM as API Gateway (REST) -> one Lambda running
 FastAPI through Mangum. Setup, secrets, commands and the Bedrock warm-up are
 in [infra/README.md](infra/README.md).
 
+Deploys run from GitHub Actions (`.github/workflows/deploy.yml`): merging into
+`dev` deploys the dev stage, merging into `main` deploys prod after a manual
+approval. AWS access uses GitHub OIDC with a least-privilege role per stage, so
+no AWS keys are stored. One-time setup: [infra/README.md, "CI/CD"](infra/README.md#cicd-github-actions-oidc).
+
 ## Frontend (Streamlit)
 
 The web app lives in `frontend/`, separate from the API in `src/`. It talks to

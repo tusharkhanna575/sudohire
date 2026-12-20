@@ -61,5 +61,7 @@ def test_deploy_script_pushes_the_image_and_uses_the_parameter_file():
     assert '--parameter-overrides "file://${params}"' in script
     assert "--template-file ecr.yaml" in script
     assert 'sam package --image-repository "$repo"' in script
+    assert "--resolve-s3" not in script  # image-only: no SAM-managed S3 bucket to create
+    assert '--role-arn "$CFN_EXECUTION_ROLE_ARN"' in script
     assert "change-me" in script  # refuses placeholder values
     assert (INFRA / "deploy.sh").stat().st_mode & 0o111, "deploy.sh must be executable"
