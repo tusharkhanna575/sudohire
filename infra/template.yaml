@@ -1,0 +1,362 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  sudohire API: Regional REST API Gateway -> one FastAPI Lambda (Mangum), synchronous,
+  stateless (no database, no S3, no queue). See docs/decisions/0001-sync-api-over-sqs.md
+  and infra/README.md.
+
+# ---------------------------------------------------------------------------
+# Parameters: non-secret settings only. Secrets (Google OAuth client secret,
+# OAuth state HMAC key) are SSM SecureString parameters under
+# /sudohire/<Stage>/, created once with the AWS CLI and read by the function
+# at cold start (src/core/secrets.py). They never appear in this template,
+# in the stack's parameters or in the function's environment variables.
+# ---------------------------------------------------------------------------
+Parameters:
+  Stage:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, prod]
+    Description: API Gateway stage and SSM secret prefix (/sudohire/<Stage>/).
+
+  FirebaseProjectId:
+    Type: String
+    AllowedPattern: "^[a-z][a-z0-9-]{4,28}[a-z0-9]$"
+    Description: Firebase project id used to verify ID tokens (public, not a secret).
+
+  GoogleOAuthClientId:
+    Type: String
+    Default: ""
+    Description: >-
+      OAuth "Web application" client id for the per-user Vertex AI sign-in (public).
+      Empty disables the Vertex AI sign-in routes (they answer 503).
+
+  GoogleOAuthRedirectUris:
+    Type: String
+    Default: ""
+    Description: Comma-separated exact redirect URIs (the Streamlit app URL).
+
+  BedrockModelId:
+    Type: String
+    Default: us.anthropic.claude-haiku-5-5
+    Description: >-
+      Bedrock cross-Region inference profile id (BEDROCK_MODEL). Use the geo prefix that
+      matches the deployment Region (us., eu., apac., jp., au., ca.) or global.
+
+  BedrockFoundationModelId:
+    Type: String
+    Default: anthropic.claude-haiku-5-5
+    Description: The foundation model behind BedrockModelId, without the geo prefix.
+
+  BedrockStructuredOutput:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      Constrain Bedrock replies to the JSON schema. true also creates the warm-up function
+      that pre-compiles the schemas (first compile can take ~90 s, API Gateway allows 29 s).
+
+  VertexModel:
+    Type: String
+    Default: gemini-3.8-flash
+    Description: Gemini model id on Vertex AI (runs in each user's own Google Cloud project).
+
+  LogLevel:
+    Type: String
+    Default: INFO
+    AllowedValues: [DEBUG, INFO, WARNING, ERROR]
+
+  LogRetentionDays:
+    Type: Number
+    Default: 14
+    AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90]
+
+  FunctionMemoryMB:
+    Type: Number
+    Default: 1024
+    MinValue: 512
+    MaxValue: 3008
+    Description: More memory also gives more CPU, which speeds up PDF parsing and cold starts.
+
+  ApiThrottleRateLimit:
+    Type: Number
+    Default: 5
+    Description: Steady-state requests per second for the whole stage (cost and abuse guard).
+
+  ApiThrottleBurstLimit:
+    Type: Number
+    Default: 10
+
+  EnableApiAccessLogs:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      API Gateway access logs. Needs the account-level API Gateway CloudWatch role
+      (set once per account and Region; see infra/README.md), else the deploy fails.
+
+  WarmupSchedule:
+    Type: String
+    Default: rate(12 hours)
+    Description: How often to re-warm Bedrock schemas. Keep it under Bedrock's ~24 h cache.
+
+  AlarmEmail:
+    Type: String
+    Default: ""
+    Description: Optional email for alarm notifications (you must confirm the subscription).
+
+Conditions:
+  StructuredOutput: !Equals [!Ref BedrockStructuredOutput, "true"]
+  ApiAccessLogs: !Equals [!Ref EnableApiAccessLogs, "true"]
+  HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, ""]]
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures: [arm64]
+    CodeUri: ../src/
+    Layers: [!Ref DependenciesLayer]
+    Tracing: Active
+    Environment:
+      Variables:
+        APP_ENV: production
+        DEBUG: "false"
+        LOG_LEVEL: !Ref LogLevel
+        BEDROCK_MODEL: !Ref BedrockModelId
+        BEDROCK_STRUCTURED_OUTPUT: !Ref BedrockStructuredOutput
+
+Resources:
+  # Third-party packages (infra/layer/requirements.txt), built by `sam build` for
+  # python3.12 on arm64. Keeping them in a layer makes code-only deploys small.
+  DependenciesLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      Description: sudohire runtime dependencies
+      ContentUri: layer/
+      CompatibleRuntimes: [python3.12]
+      CompatibleArchitectures: [arm64]
+      RetentionPolicy: Delete
+    Metadata:
+      BuildMethod: python3.12
+      BuildArchitecture: arm64
+
+  # --- Least-privilege Bedrock access, shared by the API and warm-up functions ---
+  # Converse needs bedrock:InvokeModel on the inference profile and on the
+  # foundation model in every Region the profile routes to. The second
+  # statement only applies when the call goes through this profile.
+  # Model access is enabled once per account by an admin (see infra/README.md),
+  # so the role gets no aws-marketplace permissions.
+  BedrockInvokePolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Invoke one Bedrock model through one inference profile
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: InvokeInferenceProfile
+            Effect: Allow
+            Action: bedrock:InvokeModel
+            Resource: !Sub arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${BedrockModelId}
+          - Sid: InvokeFoundationModelThroughProfile
+            Effect: Allow
+            Action: bedrock:InvokeModel
+            Resource: !Sub arn:${AWS::Partition}:bedrock:*::foundation-model/${BedrockFoundationModelId}
+            Condition:
+              StringLike:
+                bedrock:InferenceProfileArn: !Sub arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${BedrockModelId}
+
+  # --- API --------------------------------------------------------------------
+  ApiFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: !Ref LogRetentionDays
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: sudohire FastAPI app behind API Gateway
+      Handler: lambda_handler.handler
+      # API Gateway gives up at 29 s. The app's analysis budget is 25 s, and the
+      # function stops at 28 s so the client gets the app's JSON error, not a bare 504.
+      Timeout: 28
+      MemorySize: !Ref FunctionMemoryMB
+      LoggingConfig:
+        LogFormat: Text
+        LogGroup: !Ref ApiFunctionLogGroup
+      Environment:
+        Variables:
+          FIREBASE_PROJECT_ID: !Ref FirebaseProjectId
+          GOOGLE_OAUTH_CLIENT_ID: !Ref GoogleOAuthClientId
+          GOOGLE_OAUTH_REDIRECT_URIS: !Ref GoogleOAuthRedirectUris
+          VERTEX_MODEL: !Ref VertexModel
+          # Lambda's sync payload limit is 6 MB and binary bodies arrive
+          # base64-encoded (+33%), so 4 MB is the largest PDF that fits.
+          MAX_RESUME_SIZE_MB: "4"
+          ANALYSIS_TIME_BUDGET_SECONDS: "25"
+          # Where src/core/secrets.py reads the SecureString secrets from.
+          SSM_SECRETS_PREFIX: !Sub /sudohire/${Stage}
+      Policies:
+        - !Ref BedrockInvokePolicy
+        - Version: "2012-10-17"
+          Statement:
+            - Sid: ReadOwnSecrets
+              Effect: Allow
+              Action: ssm:GetParameters
+              Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/sudohire/${Stage}/*
+      Events:
+        Proxy:
+          Type: Api
+          Properties:
+            RestApiId: !Ref SudohireApi
+            Path: /{proxy+}
+            Method: ANY
+
+  ApiAccessLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: ApiAccessLogs
+    Properties:
+      RetentionInDays: !Ref LogRetentionDays
+
+  SudohireApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: !Sub ${AWS::StackName}-api
+      StageName: !Ref Stage
+      # Set explicitly so SAM does not also create its default "Stage" stage.
+      OpenApiVersion: "3.0.1"
+      EndpointConfiguration:
+        Type: REGIONAL
+      TracingEnabled: true
+      # Resume uploads are multipart; API Gateway must pass them through as binary
+      # (base64 to Lambda, decoded by Mangum). "~1" is the escaped "/".
+      BinaryMediaTypes:
+        - multipart~1form-data
+      MethodSettings:
+        - ResourcePath: "/*"
+          HttpMethod: "*"
+          ThrottlingRateLimit: !Ref ApiThrottleRateLimit
+          ThrottlingBurstLimit: !Ref ApiThrottleBurstLimit
+          MetricsEnabled: true
+          # Never log request or response bodies: they hold resumes and tokens.
+          DataTraceEnabled: false
+          LoggingLevel: "OFF"
+      # Metadata only: no IP, user agent, headers or bodies.
+      AccessLogSetting: !If
+        - ApiAccessLogs
+        - DestinationArn: !GetAtt ApiAccessLogGroup.Arn
+          Format: '{"requestId":"$context.requestId","time":"$context.requestTimeEpoch","method":"$context.httpMethod","resource":"$context.resourcePath","status":"$context.status","latencyMs":"$context.responseLatency","integrationLatencyMs":"$context.integrationLatency","integrationStatus":"$context.integrationStatus","responseLength":"$context.responseLength","xrayTraceId":"$context.xrayTraceId"}'
+        - !Ref AWS::NoValue
+
+  # --- Bedrock schema warm-up (only with structured output) ---------------------
+  WarmupFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: StructuredOutput
+    Properties:
+      RetentionInDays: !Ref LogRetentionDays
+
+  WarmupFunction:
+    Type: AWS::Serverless::Function
+    Condition: StructuredOutput
+    Properties:
+      Description: Pre-compiles Bedrock structured-output schemas (no user data)
+      Handler: warmup_handler.handler
+      # Not behind API Gateway, so it can wait out a ~90 s first compile.
+      Timeout: 300
+      MemorySize: 512
+      LoggingConfig:
+        LogFormat: Text
+        LogGroup: !Ref WarmupFunctionLogGroup
+      Environment:
+        Variables:
+          BEDROCK_READ_TIMEOUT_SECONDS: "150"
+      Policies:
+        - !Ref BedrockInvokePolicy
+      Events:
+        Rewarm:
+          Type: Schedule
+          Properties:
+            Description: Re-warm Bedrock schemas before the grammar cache expires
+            Schedule: !Ref WarmupSchedule
+            RetryPolicy:
+              MaximumRetryAttempts: 0
+
+  # --- Alarms -------------------------------------------------------------------
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Condition: HasAlarmEmail
+    Properties:
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlarmEmail
+
+  ApiServerErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: API Gateway returned 5xx responses (includes 504 timeouts)
+      Namespace: AWS/ApiGateway
+      MetricName: 5XXError
+      Dimensions:
+        - Name: ApiName
+          Value: !Sub ${AWS::StackName}-api
+        - Name: Stage
+          Value: !Ref Stage
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmEmail, [!Ref AlarmTopic], !Ref AWS::NoValue]
+
+  ApiFunctionErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: API Lambda invocations failed (crash or timeout)
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ApiFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmEmail, [!Ref AlarmTopic], !Ref AWS::NoValue]
+
+  # ADR 0001 revisit trigger: p95 latency above 25 s means requests are close
+  # to the 29 s API Gateway limit.
+  ApiFunctionLatencyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: API Lambda p95 duration above 25 s (close to the 29 s API Gateway limit)
+      Namespace: AWS/Lambda
+      MetricName: Duration
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ApiFunction
+      ExtendedStatistic: p95
+      Period: 900
+      EvaluationPeriods: 1
+      Threshold: 25000
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmEmail, [!Ref AlarmTopic], !Ref AWS::NoValue]
+
+Outputs:
+  ApiBaseUrl:
+    Description: Set the frontend's SUDOHIRE_API_BASE_URL to this value
+    Value: !Sub https://${SudohireApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${Stage}
+  HealthUrl:
+    Description: Public health check
+    Value: !Sub https://${SudohireApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${Stage}/api/v1/health
+  ApiFunctionName:
+    Value: !Ref ApiFunction
+  WarmupFunctionName:
+    Condition: StructuredOutput
+    Description: Invoke once after each deploy (see infra/README.md)
+    Value: !Ref WarmupFunction
+  SecretsPrefix:
+    Description: Put the SecureString secrets under this SSM path
+    Value: !Sub /sudohire/${Stage}/
