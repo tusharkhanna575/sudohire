@@ -1,6 +1,7 @@
 # SAM CLI defaults. Run sam commands from infra/.
-# Deploys go through deploy.sh, which passes params/<stage>.json to CloudFormation
-# (sam deploy cannot read a parameter file). Secrets live in SSM Parameter Store.
+# Deploys go through deploy.sh: it creates the ECR repository, pushes the image
+# and passes params/<stage>.json to CloudFormation (sam deploy cannot read a
+# parameter file). Secrets live in SSM Parameter Store.
 version = 0.1
 
 [default.global.parameters]
@@ -9,10 +10,9 @@ stack_name = "sudohire-dev"
 [default.validate.parameters]
 lint = true
 
-# Build inside AWS's Lambda build image (Docker), so native wheels such as
-# PyMuPDF and grpcio match the python3.12 arm64 runtime.
+# Both functions are container images built from the repo-root Dockerfile;
+# sam build runs `docker build` for linux/arm64.
 [default.build.parameters]
-use_container = true
 cached = true
 parallel = true
 

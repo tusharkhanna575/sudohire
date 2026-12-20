@@ -1,0 +1,7 @@
+# Allow-list: the Lambda image needs only the runtime requirements and src/.
+# Everything else (.env and other secrets, tests, frontend, .git, caches) stays out.
+*
+!requirements.txt
+!src/
+**/__pycache__
+**/*.py[cod]

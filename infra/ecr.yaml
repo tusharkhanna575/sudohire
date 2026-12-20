@@ -1,0 +1,54 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  sudohire ECR repository for the Lambda container image. Deployed by deploy.sh as its
+  own stack (sudohire-<stage>-ecr) before the app stack, because the image must be
+  pushed before a Lambda function can be created from it.
+
+Parameters:
+  Stage:
+    Type: String
+    AllowedValues: [dev, prod]
+
+  ImagesToKeep:
+    Type: Number
+    Default: 10
+    MinValue: 2
+    Description: Tagged images kept for rollback; older ones are deleted.
+
+Resources:
+  Repository:
+    Type: AWS::ECR::Repository
+    # EmptyOnDelete is false (the default): deleting this stack fails while images
+    # exist, so the running functions' code cannot be removed by accident.
+    Properties:
+      EmptyOnDelete: false
+      RepositoryName: !Sub sudohire-${Stage}
+      # SAM tags each build by content, and re-pushes an unchanged tag, so tags stay mutable.
+      ImageTagMutability: MUTABLE
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      EncryptionConfiguration:
+        EncryptionType: AES256
+      LifecyclePolicy:
+        LifecyclePolicyText: !Sub |
+          {
+            "rules": [
+              {
+                "rulePriority": 1,
+                "description": "Delete untagged images after 1 day",
+                "selection": {"tagStatus": "untagged", "countType": "sinceImagePushed", "countUnit": "days", "countNumber": 1},
+                "action": {"type": "expire"}
+              },
+              {
+                "rulePriority": 2,
+                "description": "Keep the newest ${ImagesToKeep} images",
+                "selection": {"tagStatus": "any", "countType": "imageCountMoreThan", "countNumber": ${ImagesToKeep}},
+                "action": {"type": "expire"}
+              }
+            ]
+          }
+
+Outputs:
+  RepositoryUri:
+    Description: Pass to sam package --image-repository
+    Value: !GetAtt Repository.RepositoryUri

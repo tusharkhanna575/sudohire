@@ -56,15 +56,10 @@ def test_file_holds_no_secrets(path):
         assert not re.search(r"secret|password|token|key$", key, re.IGNORECASE), key
 
 
-def test_build_runs_in_docker():
-    tomllib = pytest.importorskip("tomllib")  # Python 3.11+
-    config = tomllib.loads((INFRA / "samconfig.toml").read_text(encoding="utf-8"))
-    assert config["default"]["build"]["parameters"]["use_container"] is True
-
-
-def test_deploy_script_uses_parameter_file_and_container_build():
+def test_deploy_script_pushes_the_image_and_uses_the_parameter_file():
     script = (INFRA / "deploy.sh").read_text(encoding="utf-8")
     assert '--parameter-overrides "file://${params}"' in script
-    assert "sam build --use-container" in script
+    assert "--template-file ecr.yaml" in script
+    assert 'sam package --image-repository "$repo"' in script
     assert "change-me" in script  # refuses placeholder values
     assert (INFRA / "deploy.sh").stat().st_mode & 0o111, "deploy.sh must be executable"

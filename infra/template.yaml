@@ -112,10 +112,11 @@ Conditions:
 
 Globals:
   Function:
-    Runtime: python3.12
+    # Both functions run the same container image (Dockerfile at the repo root,
+    # PackageType: Image on each function), built by `sam build` and pushed to
+    # ECR by deploy.sh. Images may be up to 10 GB, so dependencies are not
+    # limited by the 250 MB zip/layer limit.
     Architectures: [arm64]
-    CodeUri: ../src/
-    Layers: [!Ref DependenciesLayer]
     Tracing: Active
     Environment:
       Variables:
@@ -126,20 +127,6 @@ Globals:
         BEDROCK_STRUCTURED_OUTPUT: !Ref BedrockStructuredOutput
 
 Resources:
-  # Third-party packages (infra/layer/requirements.txt), built by `sam build` for
-  # python3.12 on arm64. Keeping them in a layer makes code-only deploys small.
-  DependenciesLayer:
-    Type: AWS::Serverless::LayerVersion
-    Properties:
-      Description: sudohire runtime dependencies
-      ContentUri: layer/
-      CompatibleRuntimes: [python3.12]
-      CompatibleArchitectures: [arm64]
-      RetentionPolicy: Delete
-    Metadata:
-      BuildMethod: python3.12
-      BuildArchitecture: arm64
-
   # --- Least-privilege Bedrock access, shared by the API and warm-up functions ---
   # Converse needs bedrock:InvokeModel on the inference profile and on the
   # foundation model in every Region the profile routes to. The second
@@ -175,7 +162,9 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       Description: sudohire FastAPI app behind API Gateway
-      Handler: lambda_handler.handler
+      PackageType: Image
+      ImageConfig:
+        Command: [lambda_handler.handler]
       # API Gateway gives up at 29 s. The app's analysis budget is 25 s, and the
       # function stops at 28 s so the client gets the app's JSON error, not a bare 504.
       Timeout: 28
@@ -210,6 +199,10 @@ Resources:
             RestApiId: !Ref SudohireApi
             Path: /{proxy+}
             Method: ANY
+    Metadata:
+      DockerContext: ..
+      Dockerfile: Dockerfile
+      DockerTag: python3.12-v1
 
   ApiAccessLogGroup:
     Type: AWS::Logs::LogGroup
@@ -259,7 +252,9 @@ Resources:
     Condition: StructuredOutput
     Properties:
       Description: Pre-compiles Bedrock structured-output schemas (no user data)
-      Handler: warmup_handler.handler
+      PackageType: Image
+      ImageConfig:
+        Command: [warmup_handler.handler]
       # Not behind API Gateway, so it can wait out a ~90 s first compile.
       Timeout: 300
       MemorySize: 512
@@ -279,6 +274,10 @@ Resources:
             Schedule: !Ref WarmupSchedule
             RetryPolicy:
               MaximumRetryAttempts: 0
+    Metadata:
+      DockerContext: ..
+      Dockerfile: Dockerfile
+      DockerTag: python3.12-v1
 
   # --- Alarms -------------------------------------------------------------------
   AlarmTopic:
