@@ -122,7 +122,7 @@ def test_resume_cap_fits_lambda_payload_after_base64(template, resources):
 
 def test_warmup_function_outlasts_a_schema_compile(template, resources):
     warmup = resources["WarmupFunction"]
-    assert warmup["Condition"] == "StructuredOutput"
+    assert warmup["Condition"] == "WarmBedrock"
     read_timeout = float(_env(template, warmup)["BEDROCK_READ_TIMEOUT_SECONDS"])
     assert read_timeout >= 120  # first compile can take ~90 s
     assert warmup["Properties"]["Timeout"] > read_timeout
@@ -191,9 +191,27 @@ def test_bedrock_policy_is_invoke_only_through_the_profile(resources):
     assert condition == profile_arn
 
 
+BEDROCK_POLICY_IF_ENABLED = {
+    "Fn::If": ["BedrockEnabled", {"Ref": "BedrockInvokePolicy"}, {"Ref": "AWS::NoValue"}]
+}
+
+
 def test_both_functions_use_the_shared_bedrock_policy(resources):
-    for name in ("ApiFunction", "WarmupFunction"):
-        assert {"Ref": "BedrockInvokePolicy"} in resources[name]["Properties"]["Policies"]
+    assert BEDROCK_POLICY_IF_ENABLED in resources["ApiFunction"]["Properties"]["Policies"]
+    assert {"Ref": "BedrockInvokePolicy"} in resources["WarmupFunction"]["Properties"]["Policies"]
+
+
+def test_bedrock_off_by_default_leaves_no_bedrock_cost_or_permission(template, resources):
+    assert template["Parameters"]["EnableBedrock"]["Default"] == "false"
+    assert template["Conditions"]["BedrockEnabled"] == {
+        "Fn::Equals": [{"Ref": "EnableBedrock"}, "true"]
+    }
+    assert resources["BedrockInvokePolicy"]["Condition"] == "BedrockEnabled"
+    assert {"Fn::Condition": "BedrockEnabled"} in template["Conditions"]["WarmBedrock"]["Fn::And"]
+    assert resources["WarmupFunctionLogGroup"]["Condition"] == "WarmBedrock"
+    assert template["Outputs"]["WarmupFunctionName"]["Condition"] == "WarmBedrock"
+    providers = _env(template, resources["ApiFunction"])["ENABLED_PROVIDERS"]
+    assert providers == {"Fn::If": ["BedrockEnabled", "vertex_ai,bedrock", "vertex_ai"]}
 
 
 def test_warmup_cannot_read_secrets(resources):

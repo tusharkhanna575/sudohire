@@ -20,7 +20,11 @@ from core.config import Settings, get_settings
 from providers.base import AIProvider, ProviderName
 from providers.bedrock import BedrockProvider
 from providers.credentials import VertexCredentials
-from providers.exceptions import ProviderAuthError, UnsupportedProviderError
+from providers.exceptions import (
+    ProviderAuthError,
+    ProviderDisabledError,
+    UnsupportedProviderError,
+)
 from providers.vertex_ai import VertexAIProvider
 
 
@@ -61,8 +65,9 @@ class ProviderFactory:
         self._settings = settings or get_settings()
 
     def available(self) -> list[ProviderName]:
-        """Providers that have an implementation registered."""
-        return [p for p in ProviderName if p in self._builders]
+        """Providers that are registered and enabled, the default first."""
+        enabled = [ProviderName(name) for name in self._settings.enabled_providers]
+        return [p for p in enabled if p in self._builders]
 
     def create(
         self,
@@ -72,6 +77,11 @@ class ProviderFactory:
     ) -> AIProvider:
         """Build a provider for one request. Do not cache the result across users."""
         provider = parse_provider_name(name)
+        if provider.value not in self._settings.enabled_providers:
+            raise ProviderDisabledError(
+                f"The {provider.value} provider is turned off on this server",
+                provider=provider.value,
+            )
         builder = self._builders.get(provider)
         if builder is None:
             raise UnsupportedProviderError(

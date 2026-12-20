@@ -10,6 +10,10 @@ Google where the tests depend on it:
   and the PKCE verifier against the stored challenge.
 - /tokeninfo answers for tokens it issued (or registered with add_token) and
   returns invalid_token for anything else.
+- Resource Manager projects:search returns ``projects`` (add_project) for a
+  known token, and Vertex AI countTokens answers per project: 200 for a
+  ready project, or Google's 403 with an ErrorInfo reason (SERVICE_DISABLED,
+  BILLING_DISABLED, IAM_PERMISSION_DENIED).
 """
 
 from __future__ import annotations
@@ -24,6 +28,11 @@ import httpx
 
 from core.config import VERTEX_AI_SCOPE, Settings
 from services.oauth_service import TOKEN_ENDPOINT, TOKENINFO_ENDPOINT, GoogleOAuthService
+from services.vertex_setup_service import (
+    PROJECTS_SEARCH_ENDPOINT,
+    VERTEX_ENDPOINT,
+    VertexSetupService,
+)
 
 CLIENT_ID = "1234567890-test.apps.googleusercontent.com"
 CLIENT_SECRET = "test-client-secret"
@@ -66,6 +75,22 @@ class FakeGoogle:
     tokeninfo_reply: httpx.Response | None = None
     # Set to raise this exception for every request (network failure).
     fail_with: Exception | None = None
+    # Resource Manager projects, and the countTokens answer for each project id:
+    # "ready" or an ErrorInfo reason. Unlisted projects answer IAM_PERMISSION_DENIED.
+    projects: list[dict] = field(default_factory=list)
+    vertex: dict[str, str] = field(default_factory=dict)
+    search_reply: httpx.Response | None = None
+
+    def add_project(self, project_id: str, created: str, vertex: str = "ready", name=None):
+        self.projects.append(
+            {
+                "projectId": project_id,
+                "displayName": name or project_id.replace("-", " ").title(),
+                "createTime": created,
+                "state": "ACTIVE",
+            }
+        )
+        self.vertex[project_id] = vertex
 
     def authorize(self, authorization_url: str, *, scope: str | None = None) -> str:
         """Simulate the user consenting; return the code Google would redirect with."""
@@ -103,6 +128,11 @@ class FakeGoogle:
         client = httpx.Client(transport=self.transport())
         return GoogleOAuthService(settings or oauth_settings(), http_client=client)
 
+    def setup_service(self, settings: Settings | None = None) -> VertexSetupService:
+        settings = settings or oauth_settings()
+        client = httpx.Client(transport=self.transport())
+        return VertexSetupService(settings, self.service(settings), http_client=client)
+
     # --- endpoints ---
 
     def _handle(self, request: httpx.Request) -> httpx.Response:
@@ -115,7 +145,30 @@ class FakeGoogle:
             return self.token_reply or self._token(form)
         if url == TOKENINFO_ENDPOINT:
             return self.tokeninfo_reply or self._tokeninfo(form)
+        if url.startswith(PROJECTS_SEARCH_ENDPOINT):
+            return self.search_reply or self._search(request)
+        if url.startswith(VERTEX_ENDPOINT) and url.endswith(":countTokens"):
+            return self._count_tokens(request)
         return httpx.Response(404)
+
+    def _bearer_known(self, request: httpx.Request) -> bool:
+        token = request.headers.get("Authorization", "").removeprefix("Bearer ")
+        return token in self.tokens
+
+    def _search(self, request: httpx.Request) -> httpx.Response:
+        if not self._bearer_known(request):
+            return httpx.Response(401, json={"error": {"code": 401, "status": "UNAUTHENTICATED"}})
+        assert request.url.params["query"] == "state:ACTIVE"
+        return httpx.Response(200, json={"projects": self.projects} if self.projects else {})
+
+    def _count_tokens(self, request: httpx.Request) -> httpx.Response:
+        if not self._bearer_known(request):
+            return httpx.Response(401, json={"error": {"code": 401, "status": "UNAUTHENTICATED"}})
+        project = request.url.path.split("/projects/")[1].split("/")[0]
+        answer = self.vertex.get(project, "IAM_PERMISSION_DENIED")
+        if answer == "ready":
+            return httpx.Response(200, json={"totalTokens": 1})
+        return google_error(403, answer)
 
     def _token(self, form: dict) -> httpx.Response:
         if form.get("client_id") != self.client_id or form.get("client_secret") != (
@@ -156,3 +209,19 @@ class FakeGoogle:
                 400, json={"error": "invalid_token", "error_description": "Invalid Value"}
             )
         return httpx.Response(200, json=info)
+
+
+def google_error(status: int, reason: str) -> httpx.Response:
+    """A Google API error body with a google.rpc.ErrorInfo detail."""
+    detail = {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": reason}
+    return httpx.Response(
+        status,
+        json={
+            "error": {
+                "code": status,
+                "message": "secret details that must not leak",
+                "status": "PERMISSION_DENIED",
+                "details": [detail],
+            }
+        },
+    )

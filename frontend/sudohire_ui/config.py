@@ -29,18 +29,12 @@ class FrontendConfig:
     api_timeout_seconds: float = 40.0
     max_resume_size_mb: int = 5
     max_jd_length: int = 20_000
-    vertex_default_location: str = "us-central1"
     # How often the status badge pings /health; 0 checks once per page load.
     health_poll_seconds: int = 15
 
     @property
     def max_resume_bytes(self) -> int:
         return self.max_resume_size_mb * 1024 * 1024
-
-    @property
-    def oauth_redirect_uri(self) -> str:
-        """The Vertex AI sign-in returns here: the app's own root URL."""
-        return self.app_url
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> FrontendConfig:
@@ -75,7 +69,6 @@ class FrontendConfig:
             max_resume_size_mb=number("MAX_RESUME_SIZE_MB", 5, int, 1, 50),
             max_jd_length=number("MAX_JD_LENGTH", 20_000, int, 1_000, 200_000),
             health_poll_seconds=number("HEALTH_POLL_SECONDS", 15, int, 0, 300),
-            vertex_default_location=env.get("VERTEX_DEFAULT_LOCATION", "").strip() or "us-central1",
         )
 
 

@@ -95,3 +95,10 @@ class UnsupportedProviderError(ProviderError):
 
     http_status = 400
     code = "UNSUPPORTED_PROVIDER"
+
+
+class ProviderDisabledError(UnsupportedProviderError):
+    """The provider exists but this deployment turned it off (ENABLED_PROVIDERS)."""
+
+    http_status = 403
+    code = "PROVIDER_DISABLED"

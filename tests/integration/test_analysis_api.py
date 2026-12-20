@@ -11,14 +11,16 @@ import pytest
 from analysis_fakes import JD_TEXT, fake_factory, make_pdf, scripted_provider
 from fastapi.testclient import TestClient
 
+from core.config import Settings
 from main import app
+from providers.base import ProviderName
 from providers.exceptions import (
     ProviderAuthError,
     ProviderRateLimitError,
     ProviderTimeoutError,
     ProviderUnavailableError,
 )
-from providers.factory import get_provider_factory
+from providers.factory import ProviderFactory, get_provider_factory
 
 URL = "/api/v1/analysis"
 TOKEN = "ya29.fake-token-value"
@@ -112,6 +114,18 @@ def test_invalid_credential_header_never_echoes_the_token(client):
     assert response.status_code == 400
     assert "X-Vertex-Project" in response.json()["message"]
     assert TOKEN not in response.text
+
+
+def test_disabled_provider_is_403(client):
+    provider = scripted_provider()
+    factory = ProviderFactory(
+        {ProviderName.BEDROCK: lambda ctx: provider, ProviderName.VERTEX_AI: lambda ctx: provider},
+        settings=Settings(_env_file=None, enabled_providers="vertex_ai"),
+    )
+    app.dependency_overrides[get_provider_factory] = lambda: factory
+    response = post(client, provider="bedrock")
+    assert response.status_code == 403
+    assert response.json()["error"] == "PROVIDER_DISABLED"
 
 
 def test_unknown_provider_is_400(client):

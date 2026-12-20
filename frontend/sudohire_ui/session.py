@@ -5,26 +5,29 @@ server's memory only. It is never written to disk, a cookie or the browser.
 These helpers take any MutableMapping so they can be tested without
 Streamlit.
 
+The Google access token for Vertex AI is not stored here: Streamlit's own
+login (st.login) holds it with the rest of the sign-in, in st.user.tokens.
+
 Keys:
-- firebase:      FirebaseSession (Firebase ID + refresh token)
-- google:        GoogleAccess (Google access token for Vertex AI)
-- oauth_pending: PendingGoogleSignIn (PKCE verifier and state, mid-flow)
-- result:        the last analysis JSON, so it survives reruns
-- notice:        a one-off message to show on the next run
+- firebase:  FirebaseSession (Firebase ID + refresh token)
+- providers: (enabled provider names, default), from the API
+- vertex:    VertexState (the project found for Vertex AI, and until when)
+- result:    the last analysis JSON, so it survives reruns
+- notice:    a one-off message to show on the next run
 """
 
 from __future__ import annotations
 
 import time
 from collections.abc import MutableMapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
-from sudohire_ui.oauth_handoff import OAuthHandoff
+from sudohire_ui.api_client import VertexSetup
 
 K_FIREBASE = "firebase"
-K_GOOGLE = "google"
-K_PENDING = "oauth_pending"
+K_PROVIDERS = "providers"
+K_VERTEX = "vertex"
 K_RESULT = "result"
 K_NOTICE = "notice"
 
@@ -33,10 +36,15 @@ GOOGLE_EXPIRY_MARGIN_SECONDS = 60
 
 
 @dataclass(frozen=True)
-class GoogleAccess:
-    access_token: str = field(repr=False)
-    expires_at: float
-    scope: str
+class VertexState:
+    setup: VertexSetup
+    project_id: str | None  # the setup's choice, or the ready project the user switched to
+    expires_at: float  # when the Google access token runs out
+
+    @classmethod
+    def from_setup(cls, setup: VertexSetup, now: float | None = None) -> VertexState:
+        now = time.time() if now is None else now
+        return cls(setup, setup.project_id, now + setup.token_expires_in)
 
     def is_valid(self, now: float | None = None) -> bool:
         now = time.time() if now is None else now
@@ -46,38 +54,22 @@ class GoogleAccess:
         now = time.time() if now is None else now
         return max(0, int((self.expires_at - now) // 60))
 
-
-@dataclass(frozen=True)
-class PendingGoogleSignIn:
-    """A started PKCE flow. The verifier never leaves server memory."""
-
-    authorization_url: str = field(repr=False)
-    state: str = field(repr=False)
-    code_verifier: str = field(repr=False)
-    expires_at: float
-
-    def is_expired(self, now: float | None = None) -> bool:
-        now = time.time() if now is None else now
-        return now >= self.expires_at
+    def with_project(self, project_id: str) -> VertexState:
+        if project_id not in {p.project_id for p in self.setup.ready_projects}:
+            raise ValueError("only a ready project can be chosen")
+        return VertexState(self.setup, project_id, self.expires_at)
 
 
-def valid_google_access(state: MutableMapping[str, Any]) -> GoogleAccess | None:
-    """The stored Google access if still usable; drops an expired one."""
-    access = state.get(K_GOOGLE)
-    if isinstance(access, GoogleAccess) and access.is_valid():
-        return access
-    state.pop(K_GOOGLE, None)
+def current_vertex(state: MutableMapping[str, Any]) -> VertexState | None:
+    """The stored Vertex AI setup if its token is still usable; drops an expired one."""
+    vertex = state.get(K_VERTEX)
+    if isinstance(vertex, VertexState) and vertex.is_valid():
+        return vertex
+    state.pop(K_VERTEX, None)
     return None
 
 
-def drop_pending_sign_in(state: MutableMapping[str, Any], handoff: OAuthHandoff) -> None:
-    pending = state.pop(K_PENDING, None)
-    if isinstance(pending, PendingGoogleSignIn):
-        handoff.cancel(pending.state)
-
-
-def clear_session(state: MutableMapping[str, Any], handoff: OAuthHandoff) -> None:
-    """Forget everything this session holds: tokens, verifier, result, widgets."""
-    drop_pending_sign_in(state, handoff)
+def clear_session(state: MutableMapping[str, Any]) -> None:
+    """Forget everything this session holds: tokens, setup, result, widgets."""
     for key in list(state.keys()):
         del state[key]

@@ -8,11 +8,14 @@ and the object lives only as long as the request that created it.
 Bedrock needs no user credentials: it runs with the Lambda's IAM role.
 """
 
+import re
+
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 # Google Cloud project IDs: 6-30 chars, lowercase letters, digits, hyphens,
 # start with a letter, not end with a hyphen.
 _PROJECT_ID_PATTERN = r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$"
+PROJECT_ID_PATTERN = re.compile(_PROJECT_ID_PATTERN)
 _LOCATION_PATTERN = r"^[a-z]+(?:-[a-z0-9]+)+$|^global$"
 
 

@@ -71,3 +71,18 @@ def test_tests_ignore_a_local_env_file(tmp_path, monkeypatch):
 def test_env_example_keeps_debug_off():
     example = Path(__file__).resolve().parents[2] / ".env.example"
     assert "DEBUG=false" in example.read_text().splitlines()
+
+
+def test_enabled_providers_from_env(monkeypatch):
+    monkeypatch.setenv("ENABLED_PROVIDERS", " Vertex_AI ,, vertex_ai ")
+    assert Settings(_env_file=None).enabled_providers == ["vertex_ai"]
+
+
+def test_enabled_providers_default_to_both():
+    assert Settings(_env_file=None).enabled_providers == ["vertex_ai", "bedrock"]
+
+
+@pytest.mark.parametrize("value", ["", "openai", "vertex_ai,gpt"])
+def test_enabled_providers_rejects_unknown_or_empty(value):
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, enabled_providers=value)

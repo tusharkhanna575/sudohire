@@ -21,6 +21,7 @@ from schemas.analysis import AnalysisResponse
 from schemas.common import ErrorResponse
 from schemas.job_description import JobDescriptionResponse
 from schemas.oauth import OAuthStartResponse, OAuthTokenResponse
+from schemas.providers import ProvidersResponse, VertexSetupResponse
 from schemas.resume import ResumeExtractionResponse
 from services.oauth_service import get_oauth_service
 
@@ -33,6 +34,8 @@ EXPECTED_ROUTES = {
     ("POST", "/api/v1/analysis"),
     ("POST", "/api/v1/auth/google/start"),
     ("POST", "/api/v1/auth/google/callback"),
+    ("GET", "/api/v1/providers"),
+    ("POST", "/api/v1/providers/vertex_ai/setup"),
 }
 
 RESPONSE_MODELS = {
@@ -41,6 +44,8 @@ RESPONSE_MODELS = {
     ("POST", "/api/v1/analysis"): AnalysisResponse,
     ("POST", "/api/v1/auth/google/start"): OAuthStartResponse,
     ("POST", "/api/v1/auth/google/callback"): OAuthTokenResponse,
+    ("GET", "/api/v1/providers"): ProvidersResponse,
+    ("POST", "/api/v1/providers/vertex_ai/setup"): VertexSetupResponse,
 }
 
 

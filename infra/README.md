@@ -51,6 +51,14 @@ starts and the Vertex AI sign-in routes answer 503.
 Non-secret settings (Firebase project id, OAuth client id, redirect URIs,
 model ids) are stack parameters.
 
+### Bedrock is off by default
+
+`EnableBedrock` is `false` in both `params/dev.json` and `params/prod.json`.
+Then the API offers Vertex AI only (`ENABLED_PROVIDERS=vertex_ai`), its role
+gets no Bedrock permission, and neither `BedrockInvokePolicy` nor the warm-up
+function is created, so this account pays for no LLM calls. Set it to `true`
+to offer Bedrock again; the rest of this section then applies.
+
 ### Bedrock warm-up
 
 With structured output on, Bedrock compiles each new JSON schema into a

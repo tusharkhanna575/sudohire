@@ -36,6 +36,15 @@ Parameters:
     Default: ""
     Description: Comma-separated exact redirect URIs (the Streamlit app URL).
 
+  EnableBedrock:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      Offer AWS Bedrock as a provider (ENABLED_PROVIDERS). false: users get Vertex AI only,
+      billed to their own Google Cloud; the function gets no Bedrock permission and the
+      Bedrock warm-up function is not created, so this account pays nothing for an LLM.
+
   BedrockModelId:
     Type: String
     Default: us.anthropic.claude-haiku-5-5
@@ -115,7 +124,9 @@ Parameters:
       deploys: it may only create roles that carry this boundary.
 
 Conditions:
+  BedrockEnabled: !Equals [!Ref EnableBedrock, "true"]
   StructuredOutput: !Equals [!Ref BedrockStructuredOutput, "true"]
+  WarmBedrock: !And [!Condition BedrockEnabled, !Condition StructuredOutput]
   ApiAccessLogs: !Equals [!Ref EnableApiAccessLogs, "true"]
   HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, ""]]
   HasPermissionsBoundary: !Equals [!Ref UsePermissionsBoundary, "true"]
@@ -145,6 +156,7 @@ Resources:
   # so the role gets no aws-marketplace permissions.
   BedrockInvokePolicy:
     Type: AWS::IAM::ManagedPolicy
+    Condition: BedrockEnabled
     Properties:
       Description: Invoke one Bedrock model through one inference profile
       PolicyDocument:
@@ -192,6 +204,7 @@ Resources:
           GOOGLE_OAUTH_CLIENT_ID: !Ref GoogleOAuthClientId
           GOOGLE_OAUTH_REDIRECT_URIS: !Ref GoogleOAuthRedirectUris
           VERTEX_MODEL: !Ref VertexModel
+          ENABLED_PROVIDERS: !If [BedrockEnabled, "vertex_ai,bedrock", "vertex_ai"]
           # Lambda's sync payload limit is 6 MB and binary bodies arrive
           # base64-encoded (+33%), so 4 MB is the largest PDF that fits.
           MAX_RESUME_SIZE_MB: "4"
@@ -199,7 +212,7 @@ Resources:
           # Where src/core/secrets.py reads the SecureString secrets from.
           SSM_SECRETS_PREFIX: !Sub /sudohire/${Stage}
       Policies:
-        - !Ref BedrockInvokePolicy
+        - !If [BedrockEnabled, !Ref BedrockInvokePolicy, !Ref AWS::NoValue]
         - Version: "2012-10-17"
           Statement:
             - Sid: ReadOwnSecrets
@@ -254,16 +267,16 @@ Resources:
           Format: '{"requestId":"$context.requestId","time":"$context.requestTimeEpoch","method":"$context.httpMethod","resource":"$context.resourcePath","status":"$context.status","latencyMs":"$context.responseLatency","integrationLatencyMs":"$context.integrationLatency","integrationStatus":"$context.integrationStatus","responseLength":"$context.responseLength","xrayTraceId":"$context.xrayTraceId"}'
         - !Ref AWS::NoValue
 
-  # --- Bedrock schema warm-up (only with structured output) ---------------------
+  # --- Bedrock schema warm-up (only with Bedrock on and structured output) --------
   WarmupFunctionLogGroup:
     Type: AWS::Logs::LogGroup
-    Condition: StructuredOutput
+    Condition: WarmBedrock
     Properties:
       RetentionInDays: !Ref LogRetentionDays
 
   WarmupFunction:
     Type: AWS::Serverless::Function
-    Condition: StructuredOutput
+    Condition: WarmBedrock
     Properties:
       Description: Pre-compiles Bedrock structured-output schemas (no user data)
       PackageType: Image
@@ -371,7 +384,7 @@ Outputs:
   ApiFunctionName:
     Value: !Ref ApiFunction
   WarmupFunctionName:
-    Condition: StructuredOutput
+    Condition: WarmBedrock
     Description: Invoke once after each deploy (see infra/README.md)
     Value: !Ref WarmupFunction
   SecretsPrefix:

@@ -16,6 +16,10 @@
     "ParameterValue": "http://localhost:8501/"
   },
   {
+    "ParameterKey": "EnableBedrock",
+    "ParameterValue": "false"
+  },
+  {
     "ParameterKey": "BedrockModelId",
     "ParameterValue": "us.anthropic.claude-haiku-5-5"
   },

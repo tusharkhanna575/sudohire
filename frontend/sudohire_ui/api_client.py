@@ -1,9 +1,10 @@
 """HTTP client for the sudohire API.
 
 Every call carries the user's Firebase ID token in ``Authorization: Bearer``.
-Vertex AI analyses also carry the user's Google access token in
-``X-Google-Access-Token`` with the project and region, exactly as
-api.dependencies expects. Bedrock analyses send no Google headers at all.
+Vertex AI setup and analyses also carry the user's Google access token (from
+signing in with Google) in ``X-Google-Access-Token``; analyses add the
+project and region, exactly as api.dependencies expects. Bedrock analyses
+send no Google headers at all.
 
 Nothing here logs. Errors carry only the API's fixed error code and message,
 never a token, a header value or document content. httpx's own INFO log of
@@ -12,12 +13,15 @@ request lines is silenced in app.py.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
 
 API_PREFIX = "/api/v1"
+_PROJECT_ID = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]")
+_LOCATION = re.compile(r"global|[a-z]+(?:-[a-z0-9]+)+")
 PROVIDERS = ("vertex_ai", "bedrock")
 
 
@@ -31,18 +35,27 @@ class VertexAccess:
 
 
 @dataclass(frozen=True)
-class OAuthStart:
-    authorization_url: str = field(repr=False)
-    state: str = field(repr=False)
-    code_verifier: str = field(repr=False)
-    expires_in: int
+class VertexProject:
+    project_id: str
+    display_name: str
+    status: str  # ready, api_disabled, billing_disabled, permission_denied, unchecked, error
+    fix_url: str | None = None
 
 
 @dataclass(frozen=True)
-class GoogleToken:
-    access_token: str = field(repr=False)
-    expires_in: int
-    scope: str
+class VertexSetup:
+    """Where Vertex AI will run, as POST /providers/vertex_ai/setup found it."""
+
+    project_id: str | None
+    location: str
+    token_expires_in: int
+    projects: tuple[VertexProject, ...]
+    problem: str | None = None
+    fix_url: str | None = None
+
+    @property
+    def ready_projects(self) -> list[VertexProject]:
+        return [p for p in self.projects if p.status == "ready"]
 
 
 class ApiError(Exception):
@@ -100,56 +113,53 @@ class SudohireApiClient:
     def health(self) -> dict[str, Any]:
         return self._send("GET", "/health")
 
-    def start_google_oauth(self, firebase_token: str, redirect_uri: str) -> OAuthStart:
+    def providers(self, firebase_token: str) -> tuple[list[str], str]:
+        """The providers this server offers, and the default one."""
+        body = self._send("GET", "/providers", firebase_token=firebase_token)
+        try:
+            names = [str(name) for name in body["providers"] if str(name) in PROVIDERS]
+            default = str(body["default"])
+        except (KeyError, TypeError):
+            raise _bad_response() from None
+        if not names or default not in names:
+            raise _bad_response()
+        return names, default
+
+    def setup_vertex(self, firebase_token: str, google_access_token: str) -> VertexSetup:
+        """Let the API find the user's Google Cloud project that can run Gemini."""
         body = self._send(
             "POST",
-            "/auth/google/start",
+            "/providers/vertex_ai/setup",
             firebase_token=firebase_token,
-            json={"redirect_uri": redirect_uri},
+            headers={"X-Google-Access-Token": google_access_token},
         )
         try:
-            return OAuthStart(
-                authorization_url=str(body["authorization_url"]),
-                state=str(body["state"]),
-                code_verifier=str(body["code_verifier"]),
-                expires_in=int(body["expires_in"]),
+            setup = VertexSetup(
+                project_id=body.get("project_id") or None,
+                location=str(body["location"]),
+                token_expires_in=int(body["token_expires_in"]),
+                projects=tuple(
+                    VertexProject(
+                        project_id=str(p["project_id"]),
+                        display_name=str(p.get("display_name") or p["project_id"]),
+                        status=str(p["status"]),
+                        fix_url=_console_url(p.get("fix_url")),
+                    )
+                    for p in body.get("projects") or []
+                ),
+                problem=body.get("problem") or None,
+                fix_url=_console_url(body.get("fix_url")),
             )
         except (KeyError, TypeError, ValueError):
             raise _bad_response() from None
-
-    def finish_google_oauth(
-        self,
-        firebase_token: str,
-        *,
-        state: str,
-        code_verifier: str,
-        redirect_uri: str,
-        code: str | None = None,
-        error: str | None = None,
-    ) -> GoogleToken:
-        """Send what Google put on the redirect. Exactly one of code and error."""
-        if (code is None) == (error is None):
-            raise ValueError("pass exactly one of code or error")
-        payload: dict[str, str] = {
-            "state": state,
-            "code_verifier": code_verifier,
-            "redirect_uri": redirect_uri,
-        }
-        if code is not None:
-            payload["code"] = code
-        else:
-            payload["error"] = error  # type: ignore[assignment]
-        body = self._send(
-            "POST", "/auth/google/callback", firebase_token=firebase_token, json=payload
-        )
-        try:
-            return GoogleToken(
-                access_token=str(body["access_token"]),
-                expires_in=int(body["expires_in"]),
-                scope=str(body.get("scope", "")),
-            )
-        except (KeyError, TypeError, ValueError):
-            raise _bad_response() from None
+        # Ids and the region are shown verbatim in the UI and sent back as
+        # headers, so they must have Google's exact shape.
+        ids = [p.project_id for p in setup.projects] + [setup.project_id or "my-project"]
+        if not all(_PROJECT_ID.fullmatch(i) for i in ids) or not _LOCATION.fullmatch(
+            setup.location
+        ):
+            raise _bad_response()
+        return setup
 
     def analyze(
         self,
@@ -247,6 +257,13 @@ def error_from_response(response: httpx.Response) -> ApiError:
         retry_after=retry_after,
         firebase_auth_failed=firebase_auth_failed,
     )
+
+
+def _console_url(value: object) -> str | None:
+    """Only links into the Google Cloud console are shown to the user."""
+    if isinstance(value, str) and value.startswith("https://console.cloud.google.com/"):
+        return value
+    return None
 
 
 def _bad_response() -> ApiError:

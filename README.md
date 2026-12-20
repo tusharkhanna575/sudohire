@@ -59,8 +59,7 @@ shows the weights actually applied.
 ```mermaid
 flowchart TD
     U[Browser] --> S[Streamlit app<br/>frontend/]
-    S -- "st.login (Google OIDC)<br/>then signInWithIdp" --> FB[Firebase Auth]
-    S -- "Vertex AI only:<br/>OAuth code + PKCE" --> G[Google OAuth]
+    S -- "st.login (Google OIDC: identity +<br/>Vertex AI + project listing scopes)<br/>then signInWithIdp" --> FB[Firebase Auth]
     S -- "HTTPS, Bearer Firebase ID token<br/>(+ Google access token header for Vertex)" --> AG[API Gateway REST<br/>Regional, throttled]
     AG --> L[Lambda container image<br/>Mangum + FastAPI, src/]
     L --> P
@@ -79,21 +78,31 @@ flowchart TD
     F -- "Lambda IAM role" --> BR[Amazon Bedrock]
 ```
 
-Two separate sign-ins, on purpose:
+One Google sign-in, two separate tokens, on purpose:
 
-1. **Firebase** answers "who is this user?". FastAPI verifies the Firebase ID
-   token on every route except `/health` (`src/core/security.py`). A Firebase
-   token gives no access to any Google Cloud API.
-2. **Google OAuth with PKCE** answers "may sudohire call Vertex AI as this
-   user?". Only needed for the Vertex AI provider. Each user brings their own
-   Google Cloud project with Vertex AI and billing enabled and the
-   `roles/aiplatform.user` role. The API requests one scope
-   (`auth/aiplatform`) and no refresh token. See
-   [ADR 0002](docs/decisions/0002-google-oauth-pkce-stateless.md).
+1. **Firebase ID token** answers "who is this user?". FastAPI verifies it on
+   every route except `/health` (`src/core/security.py`). It gives no access
+   to any Google Cloud API.
+2. **Google access token** answers "may sudohire call Vertex AI as this
+   user?". The same consent screen grants `auth/aiplatform` and
+   `auth/cloudplatformprojects.readonly`, with no refresh token. The API checks
+   it with Google (audience, scope, expiry) before every use.
 
-Bedrock needs neither: it runs under the Lambda's IAM role, which may invoke
-one inference profile and nothing else. A user's Google token is never passed
-to the Bedrock adapter.
+**Vertex AI configures itself.** After sign-in the frontend calls
+`POST /api/v1/providers/vertex_ai/setup`. The API lists the user's active
+Google Cloud projects, newest first, and probes up to 8 of them in parallel
+with a free Vertex AI `countTokens` call on the `global` endpoint. It picks
+the newest project that answers. The user types no project id or region. If
+no project works, the app says why for each one (API off, no billing, no
+Vertex AI User role) and links to the console page that fixes it
+(`src/services/vertex_setup_service.py`).
+
+**Bedrock is off in deployments** (`EnableBedrock=false`,
+`ENABLED_PROVIDERS=vertex_ai`), so the AWS account never pays for an LLM: each
+user's Vertex AI usage is billed to their own Google Cloud. Locally both
+providers are on by default. When enabled, Bedrock runs under the Lambda's IAM
+role, which may invoke one inference profile and nothing else, and never
+receives a user's Google token.
 
 ## Design decisions
 
@@ -246,8 +255,10 @@ The token is valid for one hour.
 | `POST /api/v1/resumes/extract` | Firebase | Validate a PDF and return its text and page count |
 | `POST /api/v1/job-descriptions/parse` | Firebase | Validate and clean JD text |
 | `POST /api/v1/analysis` | Firebase (+ Google token for Vertex) | Full analysis |
-| `POST /api/v1/auth/google/start` | Firebase | Start Vertex consent: returns Google's URL, a signed state and the PKCE verifier |
-| `POST /api/v1/auth/google/callback` | Firebase | Exchange the code for a short-lived access token |
+| `GET /api/v1/providers` | Firebase | Providers this server offers, default first |
+| `POST /api/v1/providers/vertex_ai/setup` | Firebase + Google token | Find the user's Google Cloud project that can run Gemini |
+| `POST /api/v1/auth/google/start` | Firebase | Legacy separate Vertex consent (PKCE); unused by the frontend |
+| `POST /api/v1/auth/google/callback` | Firebase | Legacy: exchange the code for a short-lived access token |
 
 For Vertex AI the analysis request also carries `X-Google-Access-Token`,
 `X-Vertex-Project` and `X-Vertex-Location`. Errors use one JSON envelope
@@ -261,8 +272,9 @@ the API over HTTP only and never imports API code.
 
 ```
 Browser ── Streamlit server (frontend/app.py) ──HTTP──> sudohire API (src/)
-              │  st.session_state: Firebase ID token, Google access token,
-              │  PKCE verifier and state, last result (server memory only)
+              │  st.user: Google ID + access token (Streamlit's login)
+              │  st.session_state: Firebase ID token, Vertex AI project,
+              │  last result (server memory only)
               ├─> Google (st.login, OpenID Connect)  ─┐ Google ID token
               └─> Firebase Auth REST (signInWithIdp) <┘ -> Firebase ID token
 ```
@@ -276,14 +288,14 @@ Browser ── Streamlit server (frontend/app.py) ──HTTP──> sudohire API
    API (`accounts:signInWithIdp`). The Firebase ID token is kept in
    `st.session_state` and refreshed before it expires; every API call sends
    it as `Authorization: Bearer`.
-2. **Google Cloud access for Vertex AI (optional).** Only for the Vertex AI
-   provider. "Connect Google Cloud" calls `POST /api/v1/auth/google/start`,
-   opens Google's consent page in a new tab, and finishes with
-   `POST /api/v1/auth/google/callback`. The PKCE verifier, the state and the
-   access token stay in the original tab's session. Because a redirect starts
-   a new Streamlit session, the consent tab only hands Google's one-time code
-   back through a short-lived in-memory store keyed by the (hashed) state;
-   see `frontend/sudohire_ui/oauth_handoff.py`.
+2. **Vertex AI, no extra step.** The same `st.login()` consent asks for
+   the Vertex AI and read-only project-listing scopes
+   (`[auth.client_kwargs]` in `secrets.toml`) and exposes Google's access
+   token (`expose_tokens = ["id", "access"]`). The app sends it to
+   `POST /api/v1/providers/vertex_ai/setup` once per sign-in and shows
+   "Vertex AI is ready in <project>", with "Switch project" only when more
+   than one project works. The token lasts about an hour; after that the app
+   asks the user to sign in again.
 
 Sign out clears the session state and Streamlit's login cookie.
 
@@ -316,21 +328,22 @@ One-time Google and Firebase setup:
 - `secrets.toml` `[auth]`: use the OAuth "Web application" client in the
   Firebase project's Google Cloud project (Firebase creates one), and add
   `http://localhost:8501/oauth2callback` as an authorized redirect URI.
-- Vertex AI only: on the API's OAuth client, add `http://localhost:8501/`
-  as an authorized redirect URI, and set the API's
-  `GOOGLE_OAUTH_REDIRECT_URIS` to the same value as the frontend's
-  `SUDOHIRE_APP_URL`.
+- Vertex AI: set the API's `GOOGLE_OAUTH_CLIENT_ID` to the same client id as
+  `secrets.toml` (the API only accepts access tokens issued to it), and
+  enable the **Cloud Resource Manager API** in that client's Google Cloud
+  project (project listing is billed to the client's project; it is free).
+  While the OAuth consent screen is in Testing, add each user as a test user.
 
 ### Frontend configuration
 
 | Variable | Purpose |
 | --- | --- |
 | `SUDOHIRE_API_BASE_URL` | API base URL without `/api/v1` (https unless localhost) |
-| `SUDOHIRE_APP_URL` | Where the app is served; also the Vertex OAuth redirect URI |
+| `SUDOHIRE_APP_URL` | Where the app is served |
 | `FIREBASE_API_KEY`, `FIREBASE_PROJECT_ID` | Firebase web config |
 | `SUDOHIRE_API_TIMEOUT_SECONDS` | Analysis request timeout (default 40) |
 | `MAX_RESUME_SIZE_MB`, `MAX_JD_LENGTH` | Client-side limits; keep equal to the API's |
-| `VERTEX_DEFAULT_LOCATION` | Default Vertex AI region in the form |
+| `HEALTH_POLL_SECONDS` | How often the API status badge checks `/health` (default 15, 0 = once per page load) |
 
 ### Privacy
 

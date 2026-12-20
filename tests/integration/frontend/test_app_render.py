@@ -60,15 +60,6 @@ def test_landing_page_shows_api_status_badge(env):
     assert "API unreachable" in badges[0] or "API not answering" in badges[0]
 
 
-def test_unknown_oauth_redirect_is_refused(env):
-    at = AppTest.from_file(APP, default_timeout=30)
-    at.query_params["state"] = "forged-state"
-    at.query_params["code"] = "4/stolen"
-    at.run()
-    assert not at.exception
-    assert "unknown, already used or expired" in _text(at)
-
-
 def test_missing_config_is_reported(monkeypatch):
     for name in ENV:
         monkeypatch.delenv(name, raising=False)
@@ -175,13 +166,29 @@ SAMPLE_RESULT = {
 }
 
 
+def _setup(*statuses, problem=None, fix_url=None):
+    from sudohire_ui.api_client import VertexProject, VertexSetup
+
+    projects = tuple(
+        VertexProject(
+            f"project-{i}",
+            f"Project {i}",
+            status,
+            None if status == "ready" else f"https://console.cloud.google.com/fix?p={i}",
+        )
+        for i, status in enumerate(statuses)
+    )
+    ready = next((p.project_id for p in projects if p.status == "ready"), None)
+    return VertexSetup(ready, "global", 3599, projects, problem, fix_url)
+
+
 @pytest.fixture
 def signed_in(env, monkeypatch):
-    from sudohire_ui.api_client import GoogleToken, OAuthStart, SudohireApiClient
+    from sudohire_ui.api_client import SudohireApiClient
     from sudohire_ui.firebase_auth import FirebaseAuthClient, FirebaseSession
-    from sudohire_ui.oauth_handoff import OAuthHandoff, OAuthRedirect
 
-    calls = {}
+    calls = {"setup": 0, "providers": (["vertex_ai", "bedrock"], "vertex_ai")}
+    calls["vertex_setup"] = _setup("ready", "api_disabled", "ready")
 
     def sign_in(self, google_id_token, request_uri):
         calls["google_id_token"] = google_id_token
@@ -191,27 +198,25 @@ def signed_in(env, monkeypatch):
         calls["analyze"] = {"firebase_token": firebase_token, **kwargs}
         return SAMPLE_RESULT
 
-    def start(self, firebase_token, redirect_uri):
-        calls["start"] = redirect_uri
-        return OAuthStart("https://accounts.google.com/o/oauth2/v2/auth?x", "st-1", "v" * 64, 600)
+    def providers(self, firebase_token):
+        return calls["providers"]
 
-    def finish(self, firebase_token, **kwargs):
-        calls["finish"] = kwargs
-        return GoogleToken("ya29.user", 3599, "https://www.googleapis.com/auth/aiplatform")
+    def setup_vertex(self, firebase_token, google_access_token):
+        calls["setup"] += 1
+        calls["setup_token"] = google_access_token
+        return calls["vertex_setup"]
 
     monkeypatch.setattr(FirebaseAuthClient, "sign_in_with_google", sign_in)
     monkeypatch.setattr(SudohireApiClient, "analyze", analyze)
-    monkeypatch.setattr(SudohireApiClient, "start_google_oauth", start)
-    monkeypatch.setattr(SudohireApiClient, "finish_google_oauth", finish)
-    # Stand in for the consent tab: the waiting session finds the code at once.
-    monkeypatch.setattr(OAuthHandoff, "take", lambda self, state: OAuthRedirect(code="4/abc"))
+    monkeypatch.setattr(SudohireApiClient, "providers", providers)
+    monkeypatch.setattr(SudohireApiClient, "setup_vertex", setup_vertex)
 
     at = AppTest.from_file(APP, default_timeout=30)
     at.user = {
         "is_logged_in": True,
         "email": "jane@example.com",
         "exp": 9e12,
-        "tokens": {"id": "google-id-token"},
+        "tokens": {"id": "google-id-token", "access": "ya29.sign-in"},
     }
     return at, calls
 
@@ -220,8 +225,9 @@ def _button(at: AppTest, label: str):
     return next(b for b in at.button if b.label == label)
 
 
-def _fill_form(at: AppTest, provider: str) -> None:
-    at.radio(key="provider").set_value(provider).run()
+def _fill_form(at: AppTest, provider: str | None = None) -> None:
+    if provider is not None:
+        at.radio(key="provider").set_value(provider).run()
     at.file_uploader[0].set_value(("cv.pdf", b"%PDF-1.7 resume", "application/pdf"))
     at.text_area(key="jd_text").set_value("Python engineer with AWS Lambda and FastAPI. " * 3)
     at.checkbox[0].check()
@@ -244,26 +250,92 @@ def test_bedrock_analysis_end_to_end(signed_in):
     assert at.metric[0].value == "55 / 100"
 
 
-def test_vertex_needs_google_connection_then_sends_user_token(signed_in):
+def test_vertex_sets_itself_up_from_the_sign_in_token(signed_in):
     at, calls = signed_in
     at.run()
-    at.text_input(key="vertex_project").set_value("my-project-123")
-    _fill_form(at, "vertex_ai")
-    assert "analyze" not in calls
-    assert any("Connect Google Cloud first" in e.value for e in at.error)
+    assert not at.exception
+    assert at.radio(key="provider").value == "vertex_ai"  # the server's default
+    assert not at.text_input  # no project id or region to type
+    assert calls["setup_token"] == "ya29.sign-in"
+    assert any("Vertex AI is ready" in s.value and "project-0" in s.value for s in at.success)
 
-    _button(at, "Connect Google Cloud").click().run()
-    assert calls["start"] == "http://localhost:8501/"
-    at.run()  # the poller takes the code and finishes the sign-in
-    assert calls["finish"]["code"] == "4/abc"
-    assert calls["finish"]["code_verifier"] == "v" * 64
-    assert any("Connected" in s.value for s in at.success)
-
-    _button(at, "Analyze").click().run()
+    _fill_form(at)
     sent = calls["analyze"]
     assert sent["provider"] == "vertex_ai"
-    assert sent["vertex"].access_token == "ya29.user"
-    assert sent["vertex"].project_id == "my-project-123"
+    assert sent["vertex"].access_token == "ya29.sign-in"
+    assert (sent["vertex"].project_id, sent["vertex"].location) == ("project-0", "global")
+    at.run()
+    assert calls["setup"] == 1  # found once per sign-in, not on every rerun
+
+
+def test_switch_between_ready_projects(signed_in):
+    at, calls = signed_in
+    at.run()
+    switch = next(r for r in at.radio if r.label == "Projects that can run Vertex AI")
+    assert switch.options == ["Project 0 (project-0)", "Project 2 (project-2)"]
+    switch.set_value("project-2").run()
+    _fill_form(at)
+    assert calls["analyze"]["vertex"].project_id == "project-2"
+
+
+def test_single_provider_has_no_choice(signed_in):
+    at, calls = signed_in
+    calls["providers"] = (["vertex_ai"], "vertex_ai")
+    at.run()
+    assert not at.exception
+    assert not [r for r in at.radio if r.label == "AI provider"]
+
+
+def test_no_ready_project_shows_fixes_and_blocks_analysis(signed_in):
+    at, calls = signed_in
+    calls["vertex_setup"] = _setup("api_disabled", "permission_denied", problem="no_ready_project")
+    at.run()
+    assert not at.exception
+    assert any("None of your Google Cloud projects" in w.value for w in at.warning)
+    text = " ".join(m.value for m in at.markdown)
+    assert "[Enable the API](https://console.cloud.google.com/fix?p=0)" in text
+    assert "[Open IAM](https://console.cloud.google.com/fix?p=1)" in text
+
+    _fill_form(at)
+    assert "analyze" not in calls
+    assert any("no usable Google Cloud project" in e.value for e in at.error)
+
+    calls["vertex_setup"] = _setup("ready")
+    _button(at, "Check again").click().run()
+    assert calls["setup"] == 2
+    assert any("Vertex AI is ready" in s.value for s in at.success)
+
+
+def test_no_projects_links_to_project_creation(signed_in):
+    at, calls = signed_in
+    calls["vertex_setup"] = _setup(
+        problem="no_projects", fix_url="https://console.cloud.google.com/projectcreate"
+    )
+    at.run()
+    assert any("no Google Cloud project yet" in w.value for w in at.warning)
+
+
+def test_sign_in_without_access_token_asks_to_sign_in_again(signed_in):
+    at, calls = signed_in
+    at.user["tokens"] = {"id": "google-id-token"}
+    at.run()
+    assert not at.exception
+    assert calls["setup"] == 0
+    assert any("Sign in again" in w.value for w in at.warning)
+
+
+def test_expired_google_token_asks_to_sign_in_again(signed_in, monkeypatch):
+    from sudohire_ui.api_client import ApiError, SudohireApiClient
+
+    def expired(self, firebase_token, google_access_token):
+        raise ApiError(401, "GOOGLE_TOKEN_INVALID", "expired")
+
+    monkeypatch.setattr(SudohireApiClient, "setup_vertex", expired)
+    at, _ = signed_in
+    at.run()
+    assert not at.exception
+    assert any("expired or was revoked" in w.value for w in at.warning)
+    assert any(b.label == "Sign in again" for b in at.button)
 
 
 def test_sign_out_clears_the_session(signed_in):
