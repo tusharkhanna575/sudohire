@@ -10,7 +10,8 @@ logger = logging.getLogger(__name__)
 
 @router.get("/health")
 async def health_check():
-    logger.info("Health check requested")
+    # DEBUG, not INFO: the frontend status badge polls this every few seconds.
+    logger.debug("Health check requested")
 
     return {
         "success": True,

@@ -51,6 +51,15 @@ def test_landing_page_shows_privacy_notice_and_no_dashboard(env):
     assert not at.metric  # no results before sign-in
 
 
+def test_landing_page_shows_api_status_badge(env):
+    # No API on localhost:8000 in tests (and the network guard blocks it): red badge.
+    at = AppTest.from_file(APP, default_timeout=30).run()
+    assert not at.exception
+    badges = [m.value for m in at.markdown if 'role="status"' in str(m.value)]
+    assert badges
+    assert "API unreachable" in badges[0] or "API not answering" in badges[0]
+
+
 def test_unknown_oauth_redirect_is_refused(env):
     at = AppTest.from_file(APP, default_timeout=30)
     at.query_params["state"] = "forged-state"

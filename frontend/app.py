@@ -32,6 +32,7 @@ from sudohire_ui import presenters as p
 from sudohire_ui.api_client import PROVIDERS, ApiError, SudohireApiClient, VertexAccess
 from sudohire_ui.config import ConfigError, FrontendConfig
 from sudohire_ui.firebase_auth import FirebaseAuthClient, FirebaseAuthError, FirebaseSession
+from sudohire_ui.health import BADGE_CSS, badge_html, check_health
 from sudohire_ui.oauth_handoff import OAuthHandoff
 from sudohire_ui.session import (
     K_FIREBASE,
@@ -85,6 +86,12 @@ def get_api() -> SudohireApiClient:
 
 
 @st.cache_resource
+def get_health_api() -> SudohireApiClient:
+    # Its own client with a short timeout, so a hung API shows red within seconds.
+    return SudohireApiClient(get_config().api_base_url, timeout_seconds=5.0)
+
+
+@st.cache_resource
 def get_firebase() -> FirebaseAuthClient:
     return FirebaseAuthClient(get_config().firebase_api_key)
 
@@ -134,6 +141,18 @@ def handle_api_error(exc: ApiError) -> None:
     elif action == p.ACTION_GOOGLE_SIGN_IN:
         st.session_state.pop(K_GOOGLE, None)
     st.error(p.md_escape(message))
+
+
+def render_health_badge(cfg: FrontendConfig) -> None:
+    """The API status pill at the top right, refreshed every HEALTH_POLL_SECONDS."""
+    st.markdown(BADGE_CSS, unsafe_allow_html=True)
+    interval = cfg.health_poll_seconds or None
+
+    @st.fragment(run_every=interval)
+    def badge() -> None:
+        st.markdown(badge_html(check_health(get_health_api())), unsafe_allow_html=True)
+
+    badge()
 
 
 # --- pages ------------------------------------------------------------------------
@@ -414,6 +433,8 @@ def main() -> None:
     if "state" in params and ("code" in params or "error" in params):
         render_oauth_return()
         st.stop()
+
+    render_health_badge(cfg)
 
     # is_logged_in is absent until [auth] is configured.
     if not st.user.get("is_logged_in", False):
