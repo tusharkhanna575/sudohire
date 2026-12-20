@@ -1,7 +1,5 @@
 """Frontend API client: headers, multipart body and error mapping, over httpx.MockTransport."""
 
-import json
-
 import httpx
 import pytest
 
@@ -145,59 +143,63 @@ def test_non_json_success_is_a_bad_response():
     assert caught.value.code == "BAD_RESPONSE"
 
 
-def test_oauth_start_and_callback_round_trip():
+def test_providers_and_vertex_setup():
     calls = []
 
     def handler(request):
-        calls.append((request.url.path, json.loads(request.content)))
-        if request.url.path.endswith("/start"):
-            return httpx.Response(
-                200,
-                json={
-                    "authorization_url": "https://accounts.google.com/o/oauth2/v2/auth?x=1",
-                    "state": "signed-state",
-                    "code_verifier": "v" * 64,
-                    "expires_in": 600,
-                },
-            )
+        calls.append(request)
+        if request.url.path.endswith("/providers"):
+            return httpx.Response(200, json={"providers": ["vertex_ai"], "default": "vertex_ai"})
         return httpx.Response(
             200,
             json={
-                "access_token": "ya29.x",
-                "token_type": "Bearer",
-                "expires_in": 3599,
-                "scope": "https://www.googleapis.com/auth/aiplatform",
+                "project_id": "my-project-1",
+                "location": "global",
+                "token_expires_in": 3500,
+                "projects": [
+                    {"project_id": "my-project-1", "display_name": "Mine", "status": "ready"},
+                    {
+                        "project_id": "other-1",
+                        "display_name": "Other",
+                        "status": "api_disabled",
+                        "fix_url": "https://evil.example/phish",
+                    },
+                ],
+                "problem": None,
             },
         )
 
     client = make_client(handler)
-    started = client.start_google_oauth("fb", "http://localhost:8501/")
-    token = client.finish_google_oauth(
-        "fb",
-        state=started.state,
-        code_verifier=started.code_verifier,
-        redirect_uri="http://localhost:8501/",
-        code="4/code",
-    )
+    assert client.providers("fb") == (["vertex_ai"], "vertex_ai")
+    setup = client.setup_vertex("fb", "ya29.google")
 
-    assert calls[0] == ("/api/v1/auth/google/start", {"redirect_uri": "http://localhost:8501/"})
-    assert calls[1][1] == {
-        "state": "signed-state",
-        "code_verifier": "v" * 64,
-        "redirect_uri": "http://localhost:8501/",
-        "code": "4/code",
-    }
-    assert token.access_token == "ya29.x"
-    assert token.expires_in == 3599
-    assert "v" * 64 not in repr(started)
-    assert "ya29.x" not in repr(token)
+    request = calls[1]
+    assert request.method == "POST"
+    assert request.url.path == "/api/v1/providers/vertex_ai/setup"
+    assert request.headers["Authorization"] == "Bearer fb"
+    assert request.headers["X-Google-Access-Token"] == "ya29.google"
+    assert setup.project_id == "my-project-1"
+    assert [p.project_id for p in setup.ready_projects] == ["my-project-1"]
+    assert setup.projects[1].fix_url is None  # only console.cloud.google.com links survive
 
 
-def test_oauth_callback_needs_exactly_one_of_code_and_error():
-    client = make_client(lambda r: pytest.fail("no request expected"))
-    with pytest.raises(ValueError):
-        client.finish_google_oauth("fb", state="s", code_verifier="v", redirect_uri="u")
-    with pytest.raises(ValueError):
-        client.finish_google_oauth(
-            "fb", state="s", code_verifier="v", redirect_uri="u", code="c", error="access_denied"
-        )
+@pytest.mark.parametrize(
+    "body",
+    [{"providers": []}, {"providers": ["openai"], "default": "openai"}, {"default": "bedrock"}],
+)
+def test_bad_providers_answer(body):
+    with pytest.raises(ApiError) as caught:
+        make_client(lambda r: httpx.Response(200, json=body)).providers("fb")
+    assert caught.value.code == "BAD_RESPONSE"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"project_id": "Bad`id"}, {"location": "us central"}, {"projects": [{"project_id": "x"}]}],
+)
+def test_vertex_setup_with_malformed_ids_is_refused(change):
+    body = {"project_id": None, "location": "global", "token_expires_in": 10, "projects": []}
+    body.update(change)
+    with pytest.raises(ApiError) as caught:
+        make_client(lambda r: httpx.Response(200, json=body)).setup_vertex("fb", "ya29")
+    assert caught.value.code == "BAD_RESPONSE"

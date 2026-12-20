@@ -40,6 +40,7 @@ from core.security import AuthenticatedUser
 from main import app
 from services.analysis_service import AnalysisService
 from services.oauth_service import get_oauth_service
+from services.vertex_setup_service import get_vertex_setup_service
 
 TEST_USER = AuthenticatedUser(uid="test-user-uid", email="jane@example.com", email_verified=True)
 
@@ -82,9 +83,12 @@ def _signed_in_user(request):
 def fake_google():
     google = FakeGoogle()
     service = google.service()
+    setup = google.setup_service()
     app.dependency_overrides[get_oauth_service] = lambda: service
+    app.dependency_overrides[get_vertex_setup_service] = lambda: setup
     yield google
     app.dependency_overrides.pop(get_oauth_service, None)
+    app.dependency_overrides.pop(get_vertex_setup_service, None)
 
 
 @pytest.fixture

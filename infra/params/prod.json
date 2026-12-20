@@ -16,6 +16,10 @@
     "ParameterValue": "https://change-me.example.com/"
   },
   {
+    "ParameterKey": "EnableBedrock",
+    "ParameterValue": "false"
+  },
+  {
     "ParameterKey": "BedrockModelId",
     "ParameterValue": "us.anthropic.claude-haiku-5-5"
   },

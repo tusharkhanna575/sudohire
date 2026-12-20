@@ -3,18 +3,15 @@
 import pytest
 
 from sudohire_ui import presenters as p
-from sudohire_ui.api_client import ApiError
+from sudohire_ui.api_client import ApiError, VertexProject, VertexSetup
 from sudohire_ui.config import ConfigError, FrontendConfig
-from sudohire_ui.oauth_handoff import OAuthHandoff
 from sudohire_ui.session import (
     K_FIREBASE,
-    K_GOOGLE,
-    K_PENDING,
     K_RESULT,
-    GoogleAccess,
-    PendingGoogleSignIn,
+    K_VERTEX,
+    VertexState,
     clear_session,
-    valid_google_access,
+    current_vertex,
 )
 from sudohire_ui.validation import (
     validate_job_description,
@@ -36,7 +33,7 @@ BASE_ENV = {
 def test_config_from_env_defaults():
     cfg = FrontendConfig.from_env(BASE_ENV)
     assert cfg.api_base_url == "http://localhost:8000"
-    assert cfg.oauth_redirect_uri == "http://localhost:8501/"
+    assert cfg.app_url == "http://localhost:8501/"
     assert cfg.max_resume_bytes == 5 * MB
     assert cfg.max_jd_length == 20_000
 
@@ -99,25 +96,45 @@ def test_vertex_target():
 # --- session --------------------------------------------------------------------
 
 
-def test_clear_session_drops_tokens_verifier_and_pending_handoff():
-    handoff = OAuthHandoff()
-    handoff.register("state-x", 600)
+def _setup(project_id="newest-ready", expires_in=3600):
+    projects = (
+        VertexProject("newest-ready", "Newest", "ready"),
+        VertexProject("older-ready", "Older", "ready"),
+        VertexProject("off-1", "Off", "api_disabled", "https://console.cloud.google.com/x"),
+    )
+    return VertexSetup(project_id, "global", expires_in, projects)
+
+
+def test_clear_session_drops_tokens_setup_and_result():
     state = {
         K_FIREBASE: object(),
-        K_GOOGLE: GoogleAccess("ya29", expires_at=9e12, scope="s"),
-        K_PENDING: PendingGoogleSignIn("https://g", "state-x", "verifier", expires_at=9e12),
+        K_VERTEX: VertexState.from_setup(_setup()),
         K_RESULT: {"data": {}},
         "jd_text": "job description",
     }
-    clear_session(state, handoff)
+    clear_session(state)
     assert state == {}
-    assert not handoff.is_pending("state-x")
 
 
-def test_expired_google_access_is_dropped():
-    state = {K_GOOGLE: GoogleAccess("ya29", expires_at=0, scope="s")}
-    assert valid_google_access(state) is None
-    assert K_GOOGLE not in state
+def test_expired_vertex_setup_is_dropped():
+    state = {K_VERTEX: VertexState.from_setup(_setup(), now=0)}
+    assert current_vertex(state) is None
+    assert K_VERTEX not in state
+
+
+def test_vertex_state_counts_down_and_switches_only_to_ready_projects():
+    vertex = VertexState.from_setup(_setup(expires_in=3600), now=1000)
+    assert vertex.project_id == "newest-ready"
+    assert vertex.is_valid(now=1000) and not vertex.is_valid(now=1000 + 3590)
+    assert vertex.minutes_left(now=1000) == 60
+    assert vertex.with_project("older-ready").project_id == "older-ready"
+    with pytest.raises(ValueError):
+        vertex.with_project("off-1")
+
+
+@pytest.mark.parametrize("problem", ["no_projects", "no_ready_project", "cannot_list_projects"])
+def test_every_vertex_problem_has_a_message(problem):
+    assert len(p.vertex_problem(problem)) > 40
 
 
 # --- presenters -----------------------------------------------------------------

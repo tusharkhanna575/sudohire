@@ -5,23 +5,24 @@ Run from the frontend folder (so Streamlit finds .streamlit/ and .env):
     cd frontend && streamlit run app.py
 
 Flow:
-1. "Sign in with Google" (st.login, OpenID Connect). Google's ID token is
-   exchanged for a Firebase ID token (sudohire_ui.firebase_auth), which every
-   API call sends as ``Authorization: Bearer``.
-2. For Vertex AI only: "Connect Google Cloud" runs the API's PKCE flow
-   (/auth/google/start and /callback). Google's consent page opens in a new
-   tab; sudohire_ui.oauth_handoff carries the code back to this session.
-3. Upload a resume PDF, paste a job description, pick a provider, analyze.
+1. "Sign in with Google" (st.login, OpenID Connect) is the only sign-in. The
+   same consent grants Vertex AI access and read-only project listing
+   (scopes in .streamlit/secrets.toml). Google's ID token is exchanged for a
+   Firebase ID token (sudohire_ui.firebase_auth), which every API call sends
+   as ``Authorization: Bearer``. Google's access token stays in st.user.tokens.
+2. Vertex AI sets itself up: the API lists the user's Google Cloud projects
+   and picks the newest one that can run Gemini (POST
+   /providers/vertex_ai/setup). The user types no project id or region.
+3. Upload a resume PDF, paste a job description, analyze.
 4. The dashboard shows the job-fit estimate and everything behind it.
 
-All tokens, the PKCE verifier and the result live in st.session_state
-(server memory, per browser session). Nothing is logged or written to disk.
+Tokens and the result live in Streamlit's server memory (st.user and
+st.session_state, per browser session). Nothing is logged or written to disk.
 """
 
 from __future__ import annotations
 
 import logging
-import re
 import time
 from pathlib import Path
 
@@ -29,21 +30,19 @@ import streamlit as st
 from dotenv import load_dotenv
 
 from sudohire_ui import presenters as p
-from sudohire_ui.api_client import PROVIDERS, ApiError, SudohireApiClient, VertexAccess
+from sudohire_ui.api_client import ApiError, SudohireApiClient, VertexAccess
 from sudohire_ui.config import ConfigError, FrontendConfig
 from sudohire_ui.firebase_auth import FirebaseAuthClient, FirebaseAuthError, FirebaseSession
-from sudohire_ui.oauth_handoff import OAuthHandoff
+from sudohire_ui.health import BADGE_CSS, badge_html, check_health
 from sudohire_ui.session import (
     K_FIREBASE,
-    K_GOOGLE,
     K_NOTICE,
-    K_PENDING,
+    K_PROVIDERS,
     K_RESULT,
-    GoogleAccess,
-    PendingGoogleSignIn,
+    K_VERTEX,
+    VertexState,
     clear_session,
-    drop_pending_sign_in,
-    valid_google_access,
+    current_vertex,
 )
 from sudohire_ui.validation import (
     validate_job_description,
@@ -61,9 +60,6 @@ for _name in ("httpx", "httpcore"):
 
 st.set_page_config(page_title="sudohire", layout="wide")
 
-_OAUTH_ERROR = re.compile(r"^[a-z_]{1,64}$")
-_MAX_PARAM = 2048
-
 
 # --- shared, process-wide objects (no user data) ---------------------------------
 
@@ -74,14 +70,15 @@ def get_config() -> FrontendConfig:
 
 
 @st.cache_resource
-def get_handoff() -> OAuthHandoff:
-    return OAuthHandoff()
-
-
-@st.cache_resource
 def get_api() -> SudohireApiClient:
     cfg = get_config()
     return SudohireApiClient(cfg.api_base_url, timeout_seconds=cfg.api_timeout_seconds)
+
+
+@st.cache_resource
+def get_health_api() -> SudohireApiClient:
+    # Its own client with a short timeout, so a hung API shows red within seconds.
+    return SudohireApiClient(get_config().api_base_url, timeout_seconds=5.0)
 
 
 @st.cache_resource
@@ -93,7 +90,7 @@ def get_firebase() -> FirebaseAuthClient:
 
 
 def sign_out() -> None:
-    clear_session(st.session_state, get_handoff())
+    clear_session(st.session_state)
     st.logout()  # Deletes Streamlit's login cookie and starts a fresh session.
     st.stop()
 
@@ -132,40 +129,29 @@ def handle_api_error(exc: ApiError) -> None:
     if action == p.ACTION_FIREBASE_SIGN_IN:
         st.session_state.pop(K_FIREBASE, None)
     elif action == p.ACTION_GOOGLE_SIGN_IN:
-        st.session_state.pop(K_GOOGLE, None)
+        st.session_state.pop(K_VERTEX, None)
     st.error(p.md_escape(message))
 
 
+def google_access_token() -> str | None:
+    """Google's access token from sign-in (Vertex AI + project listing scopes)."""
+    token = st.user.tokens.get("access")
+    return token if isinstance(token, str) and token else None
+
+
+def render_health_badge(cfg: FrontendConfig) -> None:
+    """The API status pill at the top right, refreshed every HEALTH_POLL_SECONDS."""
+    st.markdown(BADGE_CSS, unsafe_allow_html=True)
+    interval = cfg.health_poll_seconds or None
+
+    @st.fragment(run_every=interval)
+    def badge() -> None:
+        st.markdown(badge_html(check_health(get_health_api())), unsafe_allow_html=True)
+
+    badge()
+
+
 # --- pages ------------------------------------------------------------------------
-
-
-def render_oauth_return() -> None:
-    """The tab Google redirected to: hand the code to the waiting session."""
-    params = st.query_params
-    state = params.get("state", "")
-    code = params.get("code") or None
-    error = params.get("error") or None
-    st.query_params.clear()  # Take the code out of the address bar.
-
-    delivered = False
-    if 0 < len(state) <= _MAX_PARAM:
-        if code and len(code) <= _MAX_PARAM:
-            delivered = get_handoff().deliver(state, code=code)
-        elif error:
-            safe_error = error if _OAUTH_ERROR.match(error) else "invalid_request"
-            delivered = get_handoff().deliver(state, error=safe_error)
-
-    st.title("sudohire")
-    if delivered:
-        st.success(
-            "Google's answer was received. Go back to the sudohire tab to continue; "
-            "you can close this tab."
-        )
-    else:
-        st.error(
-            "This Google sign-in link is unknown, already used or expired. "
-            "Start again from the sudohire tab."
-        )
 
 
 def render_landing() -> None:
@@ -220,9 +206,12 @@ def ensure_firebase_session() -> FirebaseSession:
 def render_sidebar(session: FirebaseSession) -> None:
     with st.sidebar:
         st.markdown(f"Signed in as **{p.md_escape(session.email or 'Google user')}**")
-        access = valid_google_access(st.session_state)
-        if access:
-            st.caption(f"Google Cloud connected ({access.minutes_left()} min left)")
+        vertex = current_vertex(st.session_state)
+        if vertex and vertex.project_id:
+            st.caption(
+                f"Vertex AI project: `{vertex.project_id}` "
+                f"({vertex.minutes_left()} min of Google access left)"
+            )
         if st.button("Sign out", width="stretch"):
             sign_out()
         st.divider()
@@ -232,89 +221,94 @@ def render_sidebar(session: FirebaseSession) -> None:
         )
 
 
-def render_vertex_access(cfg: FrontendConfig) -> tuple[str, str]:
-    st.markdown("**Google Cloud for Vertex AI**")
-    st.caption(
-        "Vertex AI runs in your own Google Cloud project, billed to you. It needs the "
-        "Vertex AI API enabled and the Vertex AI User role (roles/aiplatform.user)."
-    )
-    col_project, col_location = st.columns(2)
-    project_id = col_project.text_input("Project ID", key="vertex_project")
-    location = col_location.text_input(
-        "Region", value=cfg.vertex_default_location, key="vertex_location"
-    )
-
-    access = valid_google_access(st.session_state)
-    if access:
-        col_status, col_button = st.columns([3, 1])
-        col_status.success(f"Connected. Access expires in {access.minutes_left()} min.")
-        if col_button.button("Disconnect"):
-            st.session_state.pop(K_GOOGLE, None)
-            st.rerun()
-        return project_id, location
-
-    pending = st.session_state.get(K_PENDING)
-    if isinstance(pending, PendingGoogleSignIn) and not pending.is_expired():
-        st.link_button("Open Google consent (new tab)", pending.authorization_url, type="primary")
-        st.caption("Approve access in the new tab, then come back here.")
-        poll_google_sign_in()
-        if st.button("Cancel"):
-            drop_pending_sign_in(st.session_state, get_handoff())
-            st.rerun()
-        return project_id, location
-
-    drop_pending_sign_in(st.session_state, get_handoff())
-    if st.button("Connect Google Cloud"):
-        try:
-            started = get_api().start_google_oauth(firebase_token(), cfg.oauth_redirect_uri)
-        except ApiError as exc:
-            handle_api_error(exc)
-        else:
-            get_handoff().register(started.state, started.expires_in)
-            st.session_state[K_PENDING] = PendingGoogleSignIn(
-                authorization_url=started.authorization_url,
-                state=started.state,
-                code_verifier=started.code_verifier,
-                expires_at=time.time() + started.expires_in,
-            )
-            st.rerun()
-    return project_id, location
-
-
-@st.fragment(run_every=2)
-def poll_google_sign_in() -> None:
-    """Every 2 s, check whether the consent tab has handed back Google's answer."""
-    pending = st.session_state.get(K_PENDING)
-    if not isinstance(pending, PendingGoogleSignIn):
-        return
-    if pending.is_expired():
-        drop_pending_sign_in(st.session_state, get_handoff())
-        st.session_state[K_NOTICE] = "The Google sign-in timed out. Connect again."
-        st.rerun(scope="app")
-    redirect = get_handoff().take(pending.state)
-    if redirect is None:
-        st.caption("Waiting for Google…")
-        return
-
-    st.session_state.pop(K_PENDING, None)
+def enabled_providers() -> tuple[list[str], str]:
+    """The providers the API offers (asked once per session), default first."""
+    cached = st.session_state.get(K_PROVIDERS)
+    if cached:
+        return cached
     try:
-        token = get_api().finish_google_oauth(
-            firebase_token(),
-            state=pending.state,
-            code_verifier=pending.code_verifier,
-            redirect_uri=get_config().oauth_redirect_uri,
-            code=redirect.code,
-            error=redirect.error,
-        )
+        cached = get_api().providers(firebase_token())
     except ApiError as exc:
-        st.session_state[K_NOTICE] = p.describe_error(exc)[0]
-    else:
-        st.session_state[K_GOOGLE] = GoogleAccess(
-            access_token=token.access_token,
-            expires_at=time.time() + token.expires_in,
-            scope=token.scope,
+        handle_api_error(exc)
+        st.stop()
+    st.session_state[K_PROVIDERS] = cached
+    return cached
+
+
+def ensure_vertex() -> VertexState | None:
+    """Find the user's Vertex AI project once per sign-in, with no input from them."""
+    vertex = current_vertex(st.session_state)
+    if vertex is not None:
+        return vertex
+    token = google_access_token()
+    if token is None:
+        sign_in_again(
+            "Sign in again so sudohire can use Vertex AI in your Google Cloud "
+            "(your Google sign-in did not include that access)."
         )
-    st.rerun(scope="app")
+    with st.spinner("Finding your Google Cloud project for Vertex AI…"):
+        try:
+            setup = get_api().setup_vertex(firebase_token(), token)
+        except ApiError as exc:
+            message, action = p.describe_error(exc)
+            if action == p.ACTION_GOOGLE_SIGN_IN:
+                sign_in_again(message)
+            st.error(p.md_escape(message))
+            return None
+    vertex = VertexState.from_setup(setup)
+    st.session_state[K_VERTEX] = vertex
+    return vertex
+
+
+def render_vertex_status(vertex: VertexState | None) -> None:
+    """One line when it works; the reason and the fix links when it does not."""
+    if vertex is None:
+        if st.button("Try again"):
+            st.rerun()
+        return
+    setup = vertex.setup
+    if vertex.project_id:
+        ready = setup.ready_projects
+        chosen = next(p for p in ready if p.project_id == vertex.project_id)
+        col_status, col_switch = st.columns([4, 1], vertical_alignment="center")
+        col_status.success(
+            f"Vertex AI is ready in **{p.md_escape(chosen.display_name)}** "
+            f"(`{chosen.project_id}`, {setup.location} region). "
+            "Billed to your Google Cloud.",
+            icon=":material/check_circle:",
+        )
+        if len(ready) > 1:
+            with col_switch.popover("Switch project"):
+                picked = st.radio(
+                    "Projects that can run Vertex AI",
+                    [p.project_id for p in ready],
+                    index=[p.project_id for p in ready].index(vertex.project_id),
+                    format_func=lambda pid: next(
+                        f"{x.display_name} ({x.project_id})" for x in ready if x.project_id == pid
+                    ),
+                )
+                if picked != vertex.project_id:
+                    st.session_state[K_VERTEX] = vertex.with_project(picked)
+                    st.rerun()
+        return
+
+    st.warning(p.vertex_problem(setup.problem), icon=":material/cloud_off:")
+    if setup.fix_url:
+        st.link_button("Create a Google Cloud project", setup.fix_url)
+    for project in setup.projects:
+        line = (
+            f"- **{p.md_escape(project.display_name)}** (`{project.project_id}`): "
+            f"{p.PROJECT_STATUS_LABELS.get(project.status, 'not usable')}"
+        )
+        if project.fix_url:
+            line += f" · [{p.PROJECT_FIX_LABELS[project.status]}]({project.fix_url})"
+        st.markdown(line)
+    if setup.problem == "cannot_list_projects":
+        if st.button("Sign in again", type="primary"):
+            sign_out()
+    elif st.button("Check again"):
+        st.session_state.pop(K_VERTEX, None)
+        st.rerun()
 
 
 def render_analysis_form(cfg: FrontendConfig) -> None:
@@ -324,18 +318,24 @@ def render_analysis_form(cfg: FrontendConfig) -> None:
     if notice := st.session_state.pop(K_NOTICE, None):
         st.warning(p.md_escape(notice))
 
-    provider = st.radio(
-        "AI provider",
-        PROVIDERS,
-        format_func=lambda name: p.PROVIDER_LABELS[name],
-        horizontal=True,
-        key="provider",
-    )
+    providers, default = enabled_providers()
+    if len(providers) > 1:
+        provider = st.radio(
+            "AI provider",
+            providers,
+            index=providers.index(default),
+            format_func=lambda name: p.PROVIDER_LABELS[name],
+            horizontal=True,
+            key="provider",
+        )
+    else:
+        provider = providers[0]
     st.info(p.privacy_notice(provider))
 
-    project_id = location = ""
+    vertex = None
     if provider == "vertex_ai":
-        project_id, location = render_vertex_access(cfg)
+        vertex = ensure_vertex()
+        render_vertex_status(vertex)
 
     with st.form("analysis"):
         upload = st.file_uploader(
@@ -353,14 +353,14 @@ def render_analysis_form(cfg: FrontendConfig) -> None:
         submitted = st.form_submit_button("Analyze", type="primary")
 
     if submitted:
-        run_analysis(cfg, provider, upload, jd_text, consent, project_id, location)
+        run_analysis(cfg, provider, upload, jd_text, consent, vertex)
 
     result = st.session_state.get(K_RESULT)
     if result:
         render_dashboard(result["data"], result["provider"])
 
 
-def run_analysis(cfg, provider, upload, jd_text, consent, project_id, location) -> None:
+def run_analysis(cfg, provider, upload, jd_text, consent, vertex_state) -> None:
     errors: list[str] = []
     if upload is None:
         errors.append("Upload your resume as a PDF.")
@@ -374,12 +374,13 @@ def run_analysis(cfg, provider, upload, jd_text, consent, project_id, location) 
 
     vertex = None
     if provider == "vertex_ai":
-        errors += validate_vertex_target(project_id, location)
-        access = valid_google_access(st.session_state)
-        if access is None:
-            errors.append("Connect Google Cloud first, so Vertex AI runs in your project.")
+        token = google_access_token()
+        if vertex_state is None or not vertex_state.project_id or token is None:
+            errors.append("Vertex AI has no usable Google Cloud project yet (see above).")
         else:
-            vertex = VertexAccess(access.access_token, project_id.strip(), location.strip())
+            location = vertex_state.setup.location
+            errors += validate_vertex_target(vertex_state.project_id, location)
+            vertex = VertexAccess(token, vertex_state.project_id, location)
 
     if errors:
         for error in errors:
@@ -410,10 +411,7 @@ def main() -> None:
         st.error(f"Configuration error: {exc}. See frontend/.env.example.")
         st.stop()
 
-    params = st.query_params
-    if "state" in params and ("code" in params or "error" in params):
-        render_oauth_return()
-        st.stop()
+    render_health_badge(cfg)
 
     # is_logged_in is absent until [auth] is configured.
     if not st.user.get("is_logged_in", False):

@@ -210,12 +210,13 @@ def describe_error(error: ApiError) -> tuple[str, str | None]:
         return "Your sudohire session has expired. Please sign in again.", ACTION_FIREBASE_SIGN_IN
     if error.code == "GOOGLE_TOKEN_INVALID":
         return (
-            (
-                "Your Google Cloud access for Vertex AI has expired or was revoked. "
-                "Connect Google Cloud again."
-            ),
+            "Your Google access for Vertex AI has expired or was revoked. Sign in again.",
             ACTION_GOOGLE_SIGN_IN,
         )
+    if error.code == "PROVIDER_DISABLED":
+        return "That AI provider is turned off on this server.", None
+    if error.code == "VERTEX_SETUP_UNAVAILABLE":
+        return error.message or "Could not look up your Google Cloud projects.", None
     if error.code == "PROVIDER_AUTH_ERROR":
         return (
             (
@@ -239,6 +240,41 @@ def describe_error(error: ApiError) -> tuple[str, str | None]:
     if error.code.startswith("OAUTH_"):
         return error.message or "Google sign-in failed.", ACTION_GOOGLE_SIGN_IN
     return error.message or "Something went wrong.", None
+
+
+# --- Vertex AI setup -------------------------------------------------------------
+
+PROJECT_STATUS_LABELS = {
+    "ready": "ready",
+    "api_disabled": "Vertex AI API is not enabled",
+    "billing_disabled": "billing is not set up",
+    "permission_denied": "you lack the Vertex AI User role",
+    "unchecked": "not checked",
+    "error": "Vertex AI did not answer",
+}
+PROJECT_FIX_LABELS = {
+    "api_disabled": "Enable the API",
+    "billing_disabled": "Set up billing",
+    "permission_denied": "Open IAM",
+}
+
+
+def vertex_problem(problem: str | None) -> str:
+    """Why no project could be chosen, in plain words."""
+    if problem == "no_projects":
+        return (
+            "Your Google account has no Google Cloud project yet. Create one, turn on "
+            "Vertex AI and billing, then check again."
+        )
+    if problem == "cannot_list_projects":
+        return (
+            "sudohire was not allowed to see your Google Cloud projects. Sign out, sign in "
+            "again and leave every permission ticked."
+        )
+    return (
+        "None of your Google Cloud projects can run Vertex AI yet. Fix one of them, "
+        "then check again."
+    )
 
 
 # --- safe rendering -------------------------------------------------------------

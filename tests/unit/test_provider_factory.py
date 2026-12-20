@@ -124,3 +124,22 @@ def test_credentials_validation(kwargs):
 def test_credentials_are_immutable(creds):
     with pytest.raises(ValidationError):
         creds.project_id = "other-project"
+
+
+def test_disabled_provider_is_refused_before_building(seen, creds):
+    def builder(ctx):
+        seen["built"] = True
+        return FakeProvider()
+
+    factory = ProviderFactory(
+        {ProviderName.VERTEX_AI: builder, ProviderName.BEDROCK: builder},
+        Settings(_env_file=None, enabled_providers="vertex_ai"),
+    )
+    assert factory.available() == [ProviderName.VERTEX_AI]
+    with pytest.raises(UnsupportedProviderError) as caught:
+        factory.create("bedrock")
+    assert caught.value.code == "PROVIDER_DISABLED"
+    assert caught.value.http_status == 403
+    assert "built" not in seen
+    factory.create("vertex_ai", vertex_credentials=creds)
+    assert seen["built"]

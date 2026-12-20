@@ -1,4 +1,3 @@
-
 from functools import lru_cache
 from typing import Annotated, Literal
 
@@ -10,6 +9,18 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 VERTEX_AI_SCOPE = "https://www.googleapis.com/auth/aiplatform"
 CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 VERTEX_ACCEPTED_SCOPES = frozenset({VERTEX_AI_SCOPE, CLOUD_PLATFORM_SCOPE})
+#: Scopes that let an access token list the user's Google Cloud projects
+#: (Resource Manager projects.search), for automatic Vertex AI setup.
+PROJECTS_READONLY_SCOPE = "https://www.googleapis.com/auth/cloudplatformprojects.readonly"
+PROJECT_LIST_SCOPES = frozenset(
+    {
+        PROJECTS_READONLY_SCOPE,
+        "https://www.googleapis.com/auth/cloudplatformprojects",
+        "https://www.googleapis.com/auth/cloud-platform.read-only",
+        CLOUD_PLATFORM_SCOPE,
+    }
+)
+KNOWN_PROVIDERS = ("vertex_ai", "bedrock")
 
 
 class Settings(BaseSettings):
@@ -69,8 +80,21 @@ class Settings(BaseSettings):
     google_oauth_http_timeout_seconds: float = Field(default=5.0, gt=0, le=15)
 
     # AI providers
+    # Providers users may choose, comma-separated (ENABLED_PROVIDERS). The first
+    # is the default. Leave bedrock out to make sure the deployment never pays
+    # for Bedrock: only Vertex AI, billed to each user's own Google Cloud.
+    enabled_providers: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: list(KNOWN_PROVIDERS)
+    )
     # Gemini model on Vertex AI. It must be offered in the user's chosen region.
     vertex_model: str = "gemini-3.8-flash"
+    # Region for automatic Vertex AI setup. "global" lets Google route the call
+    # and is where the newest Gemini models are offered first.
+    vertex_default_location: str = "global"
+    # Automatic setup checks at most this many of the user's projects, newest first.
+    vertex_setup_max_projects: int = Field(default=8, ge=1, le=20)
+    # Timeout for each Google call made during automatic setup.
+    vertex_setup_http_timeout_seconds: float = Field(default=5.0, gt=0, le=10)
     # Bedrock model or inference profile id (BEDROCK_MODEL). The default is
     # Claude Haiku 5.5 through the US geo inference profile; use the eu., jp.,
     # au., in., ca. or global. profile that matches the deployment region.
@@ -101,6 +125,23 @@ class Settings(BaseSettings):
             return [uri.strip() for uri in value.split(",") if uri.strip()]
         return value
 
+    @field_validator("enabled_providers", mode="before")
+    @classmethod
+    def _split_providers(cls, value: object) -> object:
+        if isinstance(value, str):
+            return [name.strip().lower() for name in value.split(",") if name.strip()]
+        return value
+
+    @field_validator("enabled_providers")
+    @classmethod
+    def _known_providers(cls, value: list[str]) -> list[str]:
+        unknown = sorted(set(value) - set(KNOWN_PROVIDERS))
+        if unknown:
+            raise ValueError(f"unknown provider(s) in enabled_providers: {', '.join(unknown)}")
+        if not value:
+            raise ValueError("enabled_providers must name at least one provider")
+        return list(dict.fromkeys(value))  # drop duplicates, keep order
+
     @field_validator(
         "google_oauth_client_id", "google_oauth_client_secret", "oauth_state_secret", mode="before"
     )
@@ -130,5 +171,3 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     """Return a cached application settings instance."""
     return Settings()
-
-
