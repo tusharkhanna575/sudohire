@@ -8,11 +8,15 @@ ProviderId = Literal["vertex_ai", "bedrock"]
 
 
 class ProvidersResponse(BaseModel):
+    """GET /providers."""
+
     providers: list[ProviderId] = Field(description="Providers users may choose here")
     default: ProviderId = Field(description="The provider to preselect")
 
 
 class VertexProjectCheck(BaseModel):
+    """One of the user's projects and whether Vertex AI can run in it."""
+
     project_id: str
     display_name: str
     status: Literal[
@@ -24,6 +28,8 @@ class VertexProjectCheck(BaseModel):
 
 
 class VertexSetupResponse(BaseModel):
+    """POST /providers/vertex_ai/setup."""
+
     project_id: str | None = Field(
         description="The project chosen automatically: the newest one that is ready"
     )

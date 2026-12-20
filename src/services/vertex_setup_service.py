@@ -74,6 +74,8 @@ class VertexSetupUnavailableError(OAuthError):
 
 @dataclass(frozen=True)
 class ProjectCheck:
+    """A project, its Vertex AI status and the console page that fixes it."""
+
     project_id: str
     display_name: str
     status: ProjectStatus
@@ -82,6 +84,8 @@ class ProjectCheck:
 
 @dataclass(frozen=True)
 class VertexSetup:
+    """The chosen project (or why none), and every project checked."""
+
     project_id: str | None
     location: str
     token_expires_in: int
@@ -98,6 +102,8 @@ class _Project:
 
 
 class VertexSetupService:
+    """Finds the user's Google Cloud project that can run Gemini. Stateless."""
+
     def __init__(
         self,
         settings: Settings | None = None,
@@ -110,6 +116,7 @@ class VertexSetupService:
         self._http = http_client or _shared_http_client()
 
     def discover(self, access_token: SecretStr) -> VertexSetup:
+        """Check the token, list projects, probe them and pick the newest ready one."""
         info = self._oauth.verify_access_token(access_token)
         location = self._settings.vertex_default_location
         if not any(scope in PROJECT_LIST_SCOPES for scope in info.scopes):

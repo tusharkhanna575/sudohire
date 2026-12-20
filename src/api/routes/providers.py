@@ -33,6 +33,7 @@ router = APIRouter(prefix="/providers", tags=["Providers"])
 
 @router.get("", response_model=ProvidersResponse)
 def list_providers() -> ProvidersResponse:
+    """The providers users may choose here, the default first."""
     enabled = get_settings().enabled_providers
     return ProvidersResponse(providers=enabled, default=enabled[0])
 
