@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Annotated, Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 #: OAuth scopes that let an access token call Vertex AI generateContent.
@@ -61,22 +61,11 @@ class Settings(BaseSettings):
     # Tolerance for clock drift when checking token iat/exp (SDK allows 0-60).
     firebase_clock_skew_seconds: int = Field(default=5, ge=0, le=60)
 
-    # Google OAuth for Vertex AI (per-user; see services.oauth_service).
-    # OAuth client of type "Web application" from the Google Cloud console.
+    # Google access tokens for Vertex AI (per-user; see services.oauth_service).
+    # The "Web application" OAuth client the Streamlit sign-in (st.login) uses.
+    # Only access tokens issued to this client are accepted. Public, not secret.
     google_oauth_client_id: str | None = None
-    google_oauth_client_secret: SecretStr | None = None
-    # Exact redirect URIs the Streamlit app may use, comma-separated
-    # (GOOGLE_OAUTH_REDIRECT_URIS). Each must also be registered on the client.
-    google_oauth_redirect_uris: Annotated[list[str], NoDecode] = Field(default_factory=list)
-    # The one scope requested. aiplatform is the narrowest scope Vertex AI
-    # generateContent accepts; set cloud-platform only if Google rejects it.
-    google_oauth_scope: str = VERTEX_AI_SCOPE
-    # HMAC key that signs the OAuth state (OAUTH_STATE_SECRET, >= 32 chars).
-    # Every Lambda instance must share it, so it comes from configuration.
-    oauth_state_secret: SecretStr | None = None
-    # How long a started sign-in may take before its state expires.
-    oauth_state_ttl_seconds: int = Field(default=600, ge=60, le=3600)
-    # Timeout for calls to Google's token and tokeninfo endpoints.
+    # Timeout for calls to Google's tokeninfo endpoint.
     google_oauth_http_timeout_seconds: float = Field(default=5.0, gt=0, le=15)
 
     # AI providers
@@ -118,13 +107,6 @@ class Settings(BaseSettings):
     # Below this much remaining time an LLM call is skipped rather than started.
     min_llm_call_seconds: float = Field(default=3.0, gt=0)
 
-    @field_validator("google_oauth_redirect_uris", mode="before")
-    @classmethod
-    def _split_redirect_uris(cls, value: object) -> object:
-        if isinstance(value, str):
-            return [uri.strip() for uri in value.split(",") if uri.strip()]
-        return value
-
     @field_validator("enabled_providers", mode="before")
     @classmethod
     def _split_providers(cls, value: object) -> object:
@@ -142,28 +124,12 @@ class Settings(BaseSettings):
             raise ValueError("enabled_providers must name at least one provider")
         return list(dict.fromkeys(value))  # drop duplicates, keep order
 
-    @field_validator(
-        "google_oauth_client_id", "google_oauth_client_secret", "oauth_state_secret", mode="before"
-    )
+    @field_validator("google_oauth_client_id", mode="before")
     @classmethod
     def _blank_is_unset(cls, value: object) -> object:
         # An empty line copied from .env.example means "not configured".
         if isinstance(value, str) and not value.strip():
             return None
-        return value
-
-    @field_validator("google_oauth_scope")
-    @classmethod
-    def _vertex_scope(cls, value: str) -> str:
-        if value not in VERTEX_ACCEPTED_SCOPES:
-            raise ValueError("google_oauth_scope must be the aiplatform or cloud-platform scope")
-        return value
-
-    @field_validator("oauth_state_secret")
-    @classmethod
-    def _strong_state_secret(cls, value: SecretStr | None) -> SecretStr | None:
-        if value is not None and len(value.get_secret_value()) < 32:
-            raise ValueError("oauth_state_secret must be at least 32 characters")
         return value
 
 

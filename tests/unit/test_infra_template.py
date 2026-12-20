@@ -13,7 +13,6 @@ import pytest
 from cfn_template import ROOT, TEMPLATE, load_template
 
 from core.config import Settings
-from core.secrets import PREFIX_ENV_VAR, SECRET_PARAMETERS
 
 SRC = ROOT / "src"
 
@@ -134,7 +133,7 @@ def test_warmup_function_outlasts_a_schema_compile(template, resources):
 
 
 def test_every_environment_variable_is_a_real_setting(template, resources):
-    known = {name.upper() for name in Settings.model_fields} | {PREFIX_ENV_VAR}
+    known = {name.upper() for name in Settings.model_fields}
     for name, fn in _functions(resources).items():
         unknown = set(_env(template, fn)) - known
         assert not unknown, f"{name}: {unknown}"
@@ -146,22 +145,15 @@ def test_production_settings(template, resources):
     assert env["DEBUG"] == "false"
 
 
-def test_no_secret_values_in_template(template, resources):
+def test_no_secrets_anywhere_in_the_template(template, resources):
+    # The API holds no secrets: no SSM or Secrets Manager reads, no secret parameters.
     text = TEMPLATE.read_text(encoding="utf-8")
     assert "resolve:secretsmanager" not in text and "resolve:ssm" not in text
+    assert "ssm:" not in text and "secretsmanager:" not in text
     for fn in _functions(resources).values():
-        assert not set(_env(template, fn)) & set(SECRET_PARAMETERS.values())
+        assert not any("SECRET" in var for var in _env(template, fn))
     for name in template["Parameters"]:
         assert "secret" not in name.lower(), name
-
-
-def test_secrets_prefix_matches_ssm_policy(template, resources):
-    fn = resources["ApiFunction"]
-    prefix = _env(template, fn)[PREFIX_ENV_VAR]["Fn::Sub"]
-    inline = [p for p in fn["Properties"]["Policies"] if isinstance(p, dict) and "Statement" in p]
-    (statement,) = [s for p in inline for s in p["Statement"] if s["Sid"] == "ReadOwnSecrets"]
-    assert statement["Action"] == "ssm:GetParameters"
-    assert statement["Resource"]["Fn::Sub"].endswith(f":parameter{prefix}/*")
 
 
 # --- IAM ---------------------------------------------------------------------
@@ -214,7 +206,7 @@ def test_bedrock_off_by_default_leaves_no_bedrock_cost_or_permission(template, r
     assert providers == {"Fn::If": ["BedrockEnabled", "vertex_ai,bedrock", "vertex_ai"]}
 
 
-def test_warmup_cannot_read_secrets(resources):
+def test_warmup_only_invokes_bedrock(resources):
     policies = resources["WarmupFunction"]["Properties"]["Policies"]
     assert policies == [{"Ref": "BedrockInvokePolicy"}]
 

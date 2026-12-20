@@ -2,10 +2,10 @@
 
 Handler string in infra/template.yaml: ``lambda_handler.handler``.
 
-Order matters: secrets are loaded from SSM into the environment first, and
-only then is the FastAPI app imported, because importing main builds the
-cached Settings object. Both happen once per cold start, outside the
-handler, so warm invocations pay nothing.
+The app is imported once per cold start, outside the handler, so warm
+invocations pay nothing. Configuration comes from the function's environment
+variables only: the API holds no secrets (it verifies Firebase ID tokens with
+Google's public keys and Google access tokens with Google's tokeninfo).
 
 Mangum turns the API Gateway event into an ASGI request and back. Binary
 bodies (multipart uploads, registered as a binary media type on the API)
@@ -15,11 +15,6 @@ app has no startup or shutdown hooks.
 
 from mangum import Mangum
 
-from core.secrets import load_ssm_secrets
-
-load_ssm_secrets()
-
-# Must come after the secrets are in the environment.
-from main import app  # pylint: disable=wrong-import-position
+from main import app
 
 handler = Mangum(app, lifespan="off")

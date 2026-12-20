@@ -7,7 +7,8 @@ Two Google credentials exist in sudohire and they must never be mixed up:
    ``Authorization: Bearer <token>``. It proves *who the user is* to our API.
    It is a JWT signed by Google for our Firebase project and lasts one hour.
 2. Google OAuth access token (services.oauth_service, providers.credentials). The user grants
-   it through the PKCE flow so Vertex AI runs in *their* Google Cloud project.
+   it in the same Google sign-in (extra Vertex AI scope) so Vertex AI runs in
+   *their* Google Cloud project.
 
 A Firebase ID token grants no access to Vertex AI or any other Google API, and
 the OAuth access token proves nothing to this API about who the user is.

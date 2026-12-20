@@ -9,21 +9,21 @@
 
 import pytest
 from analysis_fakes import JD_TEXT, fake_factory, make_pdf, scripted_provider
-from fake_google_oauth import REDIRECT_URI, oauth_settings
+from fake_google_oauth import oauth_settings
 from fastapi.testclient import TestClient
 from pdfs import image_only_pdf
 
 from api.dependencies import get_analysis_service
+from core.config import VERTEX_AI_SCOPE
 from main import app
 from providers.exceptions import ProviderMalformedOutputError, ProviderTimeoutError
 from providers.factory import get_provider_factory
 from schemas.analysis import AnalysisResponse
 from schemas.common import ErrorResponse
 from schemas.job_description import JobDescriptionResponse
-from schemas.oauth import OAuthStartResponse, OAuthTokenResponse
 from schemas.providers import ProvidersResponse, VertexSetupResponse
 from schemas.resume import ResumeExtractionResponse
-from services.oauth_service import get_oauth_service
+from services.vertex_setup_service import get_vertex_setup_service
 
 PREFIX = "/api/v1"
 
@@ -32,8 +32,6 @@ EXPECTED_ROUTES = {
     ("POST", "/api/v1/resumes/extract"),
     ("POST", "/api/v1/job-descriptions/parse"),
     ("POST", "/api/v1/analysis"),
-    ("POST", "/api/v1/auth/google/start"),
-    ("POST", "/api/v1/auth/google/callback"),
     ("GET", "/api/v1/providers"),
     ("POST", "/api/v1/providers/vertex_ai/setup"),
 }
@@ -42,8 +40,6 @@ RESPONSE_MODELS = {
     ("POST", "/api/v1/resumes/extract"): ResumeExtractionResponse,
     ("POST", "/api/v1/job-descriptions/parse"): JobDescriptionResponse,
     ("POST", "/api/v1/analysis"): AnalysisResponse,
-    ("POST", "/api/v1/auth/google/start"): OAuthStartResponse,
-    ("POST", "/api/v1/auth/google/callback"): OAuthTokenResponse,
     ("GET", "/api/v1/providers"): ProvidersResponse,
     ("POST", "/api/v1/providers/vertex_ai/setup"): VertexSetupResponse,
 }
@@ -209,23 +205,19 @@ def test_analysis_body(api_client):
     assert not any("ats" in key.lower().split("_") for key in response.json()["job_fit"])
 
 
-def test_oauth_bodies(api_client, fake_google):
-    app.dependency_overrides[get_oauth_service] = lambda: fake_google.service(oauth_settings())
-    started = api_client.post(f"{PREFIX}/auth/google/start", json={"redirect_uri": REDIRECT_URI})
-    assert started.status_code == 200
-    start = OAuthStartResponse.model_validate(started.json())
-
-    code = fake_google.authorize(start.authorization_url)
-    finished = api_client.post(
-        f"{PREFIX}/auth/google/callback",
-        json={
-            "state": start.state,
-            "code_verifier": start.code_verifier,
-            "redirect_uri": REDIRECT_URI,
-            "code": code,
-        },
+def test_vertex_setup_body(api_client, fake_google):
+    app.dependency_overrides[get_vertex_setup_service] = lambda: fake_google.setup_service(
+        oauth_settings()
     )
-    assert finished.status_code == 200
-    token = OAuthTokenResponse.model_validate(finished.json())
-    assert "refresh_token" not in finished.json()
-    assert token.token_type == "Bearer"
+    fake_google.add_token(
+        "ya29.sign-in",
+        scope=f"{VERTEX_AI_SCOPE} https://www.googleapis.com/auth/cloudplatformprojects.readonly",
+    )
+    fake_google.add_project("my-project-1", "2026-01-01T00:00:00Z")
+    response = api_client.post(
+        f"{PREFIX}/providers/vertex_ai/setup", headers={"X-Google-Access-Token": "ya29.sign-in"}
+    )
+    assert response.status_code == 200
+    setup = VertexSetupResponse.model_validate(response.json())
+    assert setup.project_id == "my-project-1"
+    assert "ya29" not in response.text

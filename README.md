@@ -11,7 +11,7 @@ simulated. It is a transparent weighted sum that you can recompute by hand
 from the response.
 
 Stack: Python 3.12, FastAPI, Pydantic, PyMuPDF, Streamlit, Firebase
-Authentication, Google OAuth 2.0 (PKCE), Vertex AI Gemini, Amazon Bedrock,
+Authentication, Google OAuth 2.0 (OpenID Connect), Vertex AI Gemini, Amazon Bedrock,
 AWS Lambda (container image), API Gateway, SAM/CloudFormation, GitHub Actions
 with OIDC.
 
@@ -163,15 +163,14 @@ AI-free result labelled as an analysis.
 
 - **AuthN on every route** but `/health`, applied at router level in
   `src/main.py` so a new route cannot be left open by accident.
-- **No secrets in code, config or the Lambda environment.** The OAuth client
-  secret and the OAuth state HMAC key are SSM SecureString parameters read at
-  cold start (`src/core/secrets.py`).
-- **Stateless OAuth state.** The `state` parameter is an HMAC-signed blob
-  (user id, redirect URI, hash of the PKCE verifier, expiry), so any Lambda
-  instance can check the callback without a session store. Redirect URIs are
-  matched exactly against an allow-list.
-- **Least privilege.** The Lambda may call `bedrock:InvokeModel` on one
-  inference profile and read `/sudohire/<stage>/*` from SSM, nothing more. CI
+- **The API holds no secrets.** It checks Firebase ID tokens with Google's
+  public keys and users' Google access tokens with Google's tokeninfo
+  endpoint (audience must be sudohire's OAuth client, Vertex AI scope
+  required). The only OAuth client secret lives in the Streamlit app's
+  `secrets.toml`, for its own sign-in.
+- **Least privilege.** With Bedrock enabled, the Lambda may call
+  `bedrock:InvokeModel` on one inference profile, nothing more; with it off
+  (the default), it gets no AWS permissions beyond logs and tracing. CI
   deploys through a per-stage OIDC role, so there are no long-lived AWS keys
   in GitHub. Details: [infra/README.md](infra/README.md).
 - **Safe logging.** Logs carry status codes, timings and counts. Never resume
@@ -257,8 +256,6 @@ The token is valid for one hour.
 | `POST /api/v1/analysis` | Firebase (+ Google token for Vertex) | Full analysis |
 | `GET /api/v1/providers` | Firebase | Providers this server offers, default first |
 | `POST /api/v1/providers/vertex_ai/setup` | Firebase + Google token | Find the user's Google Cloud project that can run Gemini |
-| `POST /api/v1/auth/google/start` | Firebase | Legacy separate Vertex consent (PKCE); unused by the frontend |
-| `POST /api/v1/auth/google/callback` | Firebase | Legacy: exchange the code for a short-lived access token |
 
 For Vertex AI the analysis request also carries `X-Google-Access-Token`,
 `X-Vertex-Project` and `X-Vertex-Location`. Errors use one JSON envelope
@@ -452,10 +449,10 @@ live project yet (`GOOGLE_OAUTH_SCOPE` can fall back to `cloud-platform`).
 ```
 src/                     API (modules directly under src/, no package folder)
   main.py                FastAPI app, router-level auth
-  lambda_handler.py      Lambda entry: SSM secrets, then Mangum(app)
+  lambda_handler.py      Lambda entry: Mangum(app)
   warmup_handler.py      Bedrock schema warm-up function
   api/                   routes/ and dependencies (auth, Vertex credentials)
-  core/                  config, security (Firebase), secrets (SSM), logging, exceptions
+  core/                  config, security (Firebase), logging, exceptions
   schemas/               Pydantic request, response and LLM output models
   parsers/               PyMuPDF wrapper and PDF checks
   skills/                taxonomy, normalizer, extractor, matcher, scorer
@@ -472,7 +469,8 @@ Dockerfile               Lambda container image
 
 ## Further reading
 
-- [infra/README.md](infra/README.md): AWS resources, secrets, deploy, CI/CD setup
+- [infra/README.md](infra/README.md): AWS resources, deploy, CI/CD setup
 - [ADR 0001](docs/decisions/0001-sync-api-over-sqs.md): synchronous API instead of SQS
-- [ADR 0002](docs/decisions/0002-google-oauth-pkce-stateless.md): stateless Google OAuth with PKCE
+- [ADR 0002](docs/decisions/0002-google-oauth-pkce-stateless.md): stateless Google OAuth with PKCE (superseded)
+- [ADR 0003](docs/decisions/0003-vertex-from-single-sign-in.md): Vertex AI access from the single Google sign-in
 - `.env.example` and `frontend/.env.example`: every setting, with comments

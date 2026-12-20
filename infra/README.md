@@ -13,14 +13,15 @@ API Gateway REST API (Regional, stage throttling, X-Ray, no body logging)
 ApiFunction  Lambda container image (ECR) python3.12 arm64, 28 s, lambda_handler.handler
    │  Mangum -> FastAPI app in src/ (Firebase check, PDF parse, skills, LLM calls)
    ├──> Amazon Bedrock (IAM role: InvokeModel on one inference profile only)
-   ├──> Vertex AI (user's own Google OAuth token from the request, never stored)
-   └──> SSM Parameter Store at cold start: 2 SecureString secrets
+   ├──> Google tokeninfo + Resource Manager (check the user's token, list their projects)
+   └──> Vertex AI (user's own Google access token from the request, never stored)
 
 WarmupFunction  same image, 300 s, warmup_handler.handler  (only if structured output is on)
    └──> Bedrock: one tiny request per analysis JSON schema, after deploy + every 12 h
 ```
 
-No database, S3 bucket, queue or Secrets Manager secret. Resumes and tokens
+No database, S3 bucket, queue, SSM parameter or Secrets Manager secret: the
+API holds no secrets. Resumes and tokens
 exist only in memory for the length of one request.
 
 ## What each piece is for
@@ -32,24 +33,18 @@ exist only in memory for the length of one request.
 | Container image | Both functions run one image built from the repo-root `Dockerfile` on AWS's `public.ecr.aws/lambda/python:3.12` base, arm64, with the full `requirements.txt` (minus uvicorn). Images may be up to 10 GB, so there is no 250 MB zip/layer squeeze: dependencies install with the same version ranges as local (PyMuPDF 2.x included). `.dockerignore` is an allow-list (`requirements.txt` and `src/` only), so `.env`, tests and the frontend never enter the image. |
 | `ecr.yaml` (stack `sudohire-<stage>-ecr`) | The ECR repository, deployed first because an image must exist before a function can use it. Scan on push, AES-256, untagged images deleted after 1 day, newest 10 kept for rollback. The stack refuses to delete while images exist. |
 | `BedrockInvokePolicy` | `bedrock:InvokeModel` on the inference profile, and on the foundation model only when called through that profile (`bedrock:InferenceProfileArn` condition). Shared by both functions. |
-| SSM policy | `ssm:GetParameters` on `/sudohire/<Stage>/*` only. API function only; the warm-up function cannot read secrets. |
 | Log groups | One per function, retention 14 days by default. App logs hold metadata only (status, timings, counts), never resume text, filenames or tokens. |
 | X-Ray | Active tracing on both functions and the API stage. |
 | Alarms | API 5xx, Lambda errors, and Lambda p95 duration > 25 s (the ADR's trigger to revisit async). Email only if `AlarmEmail` is set. |
 | `WarmupFunction` | See "Bedrock warm-up" below. |
 
-### Secrets
+### Configuration, no secrets
 
-Two values are secret: the Google OAuth client secret and the OAuth state
-HMAC key. They are **not** in the template, the stack parameters or the
-Lambda environment. You store them once as SSM SecureString parameters; the
-function reads them at cold start (`src/core/secrets.py`) and logs only
-parameter names. SecureString with the default `aws/ssm` key costs nothing
-and needs no extra KMS permission. If a parameter is missing, the app still
-starts and the Vertex AI sign-in routes answer 503.
-
-Non-secret settings (Firebase project id, OAuth client id, redirect URIs,
-model ids) are stack parameters.
+Every setting (Firebase project id, OAuth client id, model ids, which
+providers are on) is a non-secret stack parameter. The API verifies tokens
+with Google's public endpoints, so it needs no client secret or signing key.
+`GoogleOAuthClientId` must be the client the Streamlit sign-in uses: only
+Google access tokens issued to it are accepted for Vertex AI.
 
 ### Bedrock is off by default
 
@@ -83,17 +78,7 @@ analysis reports as warnings.
    `aws-marketplace:Subscribe` (for example in the Bedrock console playground
    with Claude Haiku 5.5). Bedrock then enables it for the account. The
    Lambda role deliberately has no Marketplace permissions.
-3. Secrets (replace the values; `dev` is the stage):
-
-   ```bash
-   aws ssm put-parameter --type SecureString --name /sudohire/dev/google-oauth-client-secret --value 'GOCSPX-...'
-   aws ssm put-parameter --type SecureString --name /sudohire/dev/oauth-state-secret \
-     --value "$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
-   ```
-
-   Type the client secret interactively or read it from a file so it does
-   not stay in your shell history.
-4. Optional, only for `EnableApiAccessLogs=true`: API Gateway needs an
+3. Optional, only for `EnableApiAccessLogs=true`: API Gateway needs an
    account-level CloudWatch role (API Gateway console > Settings > CloudWatch
    log role ARN, with the `AmazonAPIGatewayPushToCloudWatchLogs` managed
    policy). Without it the deploy fails, so access logs are off by default.
@@ -162,7 +147,7 @@ aws lambda invoke --function-name "$(out WarmupFunctionName)" \
 
 Logs and traces: `sam logs --stack-name sudohire-dev --tail`, X-Ray in the
 CloudWatch console. Remove everything: `sam delete --stack-name sudohire-dev`
-(the SSM parameters stay until you delete them).
+(the ECR stack is separate; see above).
 
 ## CI/CD (GitHub Actions, OIDC)
 
@@ -193,7 +178,7 @@ GitHub job in environment "dev" ──OIDC token──> STS
         └─ passes ─> ci-sudohire-dev-cfn-exec   CloudFormation builds the stack's resources with it,
                        │                        only ones named sudohire-dev-*
                        └─ every role it creates must carry ─> ci-sudohire-dev-lambda-boundary
-                                                             (logs, X-Ray, Bedrock invoke, /sudohire/dev/* SSM)
+                                                             (logs, X-Ray, Bedrock invoke)
 ```
 
 - **Trust**: `sub` must equal `repo:tusharkhanna575/sudohire:environment:<stage>`
@@ -222,12 +207,13 @@ GitHub job in environment "dev" ──OIDC token──> STS
 
 ### One-time setup
 
-Do these once, as an AWS admin and a repository admin. Steps 2 and 3 of
-"One-time setup" above (Bedrock access, SSM secrets) apply per stage too.
+Do these once, as an AWS admin and a repository admin. Step 2 of
+"One-time setup" above (Bedrock access) applies per stage too, and only if
+`EnableBedrock` is `true`.
 
 1. **Fill the parameter files.** Replace `change-me` values in
    `infra/params/dev.json` and `prod.json` (Firebase project id, OAuth client
-   id, Streamlit URL) and merge them by PR. `deploy.sh` refuses placeholders.
+   id) and merge them by PR. `deploy.sh` refuses placeholders.
 2. **Create the CI roles**, from the repo root, with admin credentials and the
    Region you deploy to. Check whether the account already has a GitHub OIDC
    provider first: `aws iam list-open-id-connect-providers`. If it lists
@@ -281,10 +267,9 @@ Role ARNs and the Region are not secrets, so they are variables, not secrets.
 Not deployed by this stack. Run it as before (`cd frontend && streamlit run
 app.py`) with `SUDOHIRE_API_BASE_URL` set to the `ApiBaseUrl` output (it
 already ends in the stage, e.g. `https://abc123.execute-api.us-east-1.amazonaws.com/dev`).
-Keep `MAX_RESUME_SIZE_MB=4` in the frontend to match the API. For Vertex AI,
-the API's `GoogleOAuthRedirectUris` parameter must equal the frontend's
-`SUDOHIRE_APP_URL`. Hosting Streamlit (App Runner or ECS Fargate, both keep
-the single long-lived process the OAuth hand-off needs) is a later step.
+Keep `MAX_RESUME_SIZE_MB=4` in the frontend to match the API, and use the
+same OAuth client id in its `secrets.toml` as the `GoogleOAuthClientId`
+parameter. Hosting Streamlit (App Runner or ECS Fargate) is a later step.
 
 ## Tests
 
@@ -300,5 +285,5 @@ including a base64 multipart PDF upload, through Mangum into the real app.
 
 ```bash
 pytest tests/unit/test_infra_template.py tests/integration/test_lambda_handler.py \
-       tests/unit/test_ssm_secrets.py tests/unit/test_bedrock_warmup.py
+       tests/unit/test_bedrock_warmup.py
 ```

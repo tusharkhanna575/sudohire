@@ -82,10 +82,6 @@ Resources:
             Resource:
               - !Sub arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/*
               - !Sub arn:${AWS::Partition}:bedrock:*::foundation-model/*
-          - Sid: ReadOwnSecrets
-            Effect: Allow
-            Action: ssm:GetParameters
-            Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/sudohire/${Stage}/*
 
   # --- Role CloudFormation uses to create the app and ECR stacks' resources ----------
   CloudFormationExecutionRole:

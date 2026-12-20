@@ -1,6 +1,6 @@
 # ADR 0002: Stateless Google OAuth (PKCE) for per-user Vertex AI
 
-- Status: Accepted
+- Status: Superseded by [ADR 0003](0003-vertex-from-single-sign-in.md) on 2026-12-20
 - Date: 2026-12-19
 
 ## Decision

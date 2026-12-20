@@ -12,10 +12,6 @@
     "ParameterValue": ""
   },
   {
-    "ParameterKey": "GoogleOAuthRedirectUris",
-    "ParameterValue": "https://change-me.example.com/"
-  },
-  {
     "ParameterKey": "EnableBedrock",
     "ParameterValue": "false"
   },
