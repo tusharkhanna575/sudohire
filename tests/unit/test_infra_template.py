@@ -11,40 +11,20 @@ import re
 from pathlib import Path
 
 import pytest
-import yaml
+from cfn_template import ROOT, TEMPLATE, load_template
 
 from core.config import Settings
 from core.secrets import PREFIX_ENV_VAR, SECRET_PARAMETERS
 
-ROOT = Path(__file__).resolve().parents[2]
-TEMPLATE = ROOT / "infra" / "template.yaml"
 SRC = ROOT / "src"
 
 API_GATEWAY_TIMEOUT_SECONDS = 29
 LAMBDA_SYNC_PAYLOAD_BYTES = 6 * 1024 * 1024
 
 
-class _CfnLoader(yaml.SafeLoader):
-    """SafeLoader that keeps CloudFormation short-form tags (!Ref, !Sub, ...) as dicts."""
-
-
-def _cfn_tag(loader, tag_suffix, node):
-    name = "Ref" if tag_suffix == "Ref" else f"Fn::{tag_suffix}"
-    if isinstance(node, yaml.ScalarNode):
-        value = loader.construct_scalar(node)
-    elif isinstance(node, yaml.SequenceNode):
-        value = loader.construct_sequence(node, deep=True)
-    else:
-        value = loader.construct_mapping(node, deep=True)
-    return {name: value}
-
-
-_CfnLoader.add_multi_constructor("!", _cfn_tag)
-
-
 @pytest.fixture(scope="module")
 def template() -> dict:
-    return yaml.load(TEMPLATE.read_text(encoding="utf-8"), Loader=_CfnLoader)
+    return load_template()
 
 
 @pytest.fixture(scope="module")

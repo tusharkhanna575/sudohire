@@ -1,0 +1,62 @@
+[
+  {
+    "ParameterKey": "Stage",
+    "ParameterValue": "dev"
+  },
+  {
+    "ParameterKey": "FirebaseProjectId",
+    "ParameterValue": "change-me-firebase-project"
+  },
+  {
+    "ParameterKey": "GoogleOAuthClientId",
+    "ParameterValue": ""
+  },
+  {
+    "ParameterKey": "GoogleOAuthRedirectUris",
+    "ParameterValue": "http://localhost:8501/"
+  },
+  {
+    "ParameterKey": "BedrockModelId",
+    "ParameterValue": "us.anthropic.claude-haiku-5-5"
+  },
+  {
+    "ParameterKey": "BedrockFoundationModelId",
+    "ParameterValue": "anthropic.claude-haiku-5-5"
+  },
+  {
+    "ParameterKey": "BedrockStructuredOutput",
+    "ParameterValue": "true"
+  },
+  {
+    "ParameterKey": "VertexModel",
+    "ParameterValue": "gemini-3.8-flash"
+  },
+  {
+    "ParameterKey": "LogLevel",
+    "ParameterValue": "INFO"
+  },
+  {
+    "ParameterKey": "LogRetentionDays",
+    "ParameterValue": "14"
+  },
+  {
+    "ParameterKey": "FunctionMemoryMB",
+    "ParameterValue": "1024"
+  },
+  {
+    "ParameterKey": "ApiThrottleRateLimit",
+    "ParameterValue": "5"
+  },
+  {
+    "ParameterKey": "ApiThrottleBurstLimit",
+    "ParameterValue": "10"
+  },
+  {
+    "ParameterKey": "EnableApiAccessLogs",
+    "ParameterValue": "false"
+  },
+  {
+    "ParameterKey": "AlarmEmail",
+    "ParameterValue": ""
+  }
+]

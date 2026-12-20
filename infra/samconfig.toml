@@ -1,5 +1,6 @@
-# SAM CLI defaults. Run every command from infra/ (see infra/README.md).
-# Non-secret parameters only; secrets live in SSM Parameter Store.
+# SAM CLI defaults. Run sam commands from infra/.
+# Deploys go through deploy.sh, which passes params/<stage>.json to CloudFormation
+# (sam deploy cannot read a parameter file). Secrets live in SSM Parameter Store.
 version = 0.1
 
 [default.global.parameters]
@@ -8,21 +9,15 @@ stack_name = "sudohire-dev"
 [default.validate.parameters]
 lint = true
 
+# Build inside AWS's Lambda build image (Docker), so native wheels such as
+# PyMuPDF and grpcio match the python3.12 arm64 runtime.
 [default.build.parameters]
+use_container = true
 cached = true
 parallel = true
 
-[default.deploy.parameters]
-capabilities = "CAPABILITY_IAM"
-confirm_changeset = true
+[default.package.parameters]
 resolve_s3 = true
-parameter_overrides = "Stage=dev"
 
 [prod.global.parameters]
 stack_name = "sudohire-prod"
-
-[prod.deploy.parameters]
-capabilities = "CAPABILITY_IAM"
-confirm_changeset = true
-resolve_s3 = true
-parameter_overrides = "Stage=prod"

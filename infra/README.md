@@ -29,7 +29,7 @@ exist only in memory for the length of one request.
 | --- | --- |
 | `SudohireApi` | Regional REST API: the only type whose 29 s integration timeout can be raised later. `multipart~1form-data` is a binary media type so PDF bytes reach Lambda intact (base64, decoded by Mangum). Stage throttling (5 rps, burst 10 by default) limits cost and abuse; the app checks Firebase tokens itself. `DataTraceEnabled: false` so API Gateway never logs bodies. |
 | `ApiFunction` | FastAPI via Mangum. Timeout 28 s: the app's analysis budget is 25 s, so the client gets the app's JSON error before API Gateway's bare 504. `MAX_RESUME_SIZE_MB=4` because Lambda's sync payload limit is 6 MB and base64 adds a third. |
-| `DependenciesLayer` | Third-party packages from `layer/requirements.txt`, built by SAM for arm64. Code-only deploys stay ~350 KB. About 170 MB unzipped (limit 250 MB). |
+| `DependenciesLayer` | Third-party packages from `layer/requirements.txt`, built by SAM inside the arm64 Lambda build image (Docker). Code-only deploys stay ~350 KB. About 170 MB unzipped (limit 250 MB). |
 | `BedrockInvokePolicy` | `bedrock:InvokeModel` on the inference profile, and on the foundation model only when called through that profile (`bedrock:InferenceProfileArn` condition). Shared by both functions. |
 | SSM policy | `ssm:GetParameters` on `/sudohire/<Stage>/*` only. API function only; the warm-up function cannot read secrets. |
 | Log groups | One per function, retention 14 days by default. App logs hold metadata only (status, timings, counts), never resume text, filenames or tokens. |
@@ -58,7 +58,7 @@ waiting at 29 s, so the first real analysis after a deploy, or after
 Bedrock's ~24 h cache expires, would time out.
 
 `WarmupFunction` sends one tiny request per analysis schema (same schema and
-name the analysis uses, no user data) with a 150 s read timeout. Run it after
+name the analysis uses, no user data) with a 150 s read timeout. `deploy.sh` runs it after
 every deploy, and EventBridge re-runs it every 12 hours (`WarmupSchedule`).
 Cost: 8 short Bedrock calls a day.
 
@@ -69,7 +69,7 @@ analysis reports as warnings.
 
 ## One-time setup (per AWS account and Region)
 
-1. Tools: [AWS SAM CLI](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html), AWS CLI v2, Python 3.12, credentials for the target account (`aws sts get-caller-identity`).
+1. Tools: [AWS SAM CLI](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html), AWS CLI v2, Docker, credentials for the target account (`aws sts get-caller-identity`).
 2. Bedrock model access: invoke the model once as an admin who has
    `aws-marketplace:Subscribe` (for example in the Bedrock console playground
    with Claude Haiku 5.5). Bedrock then enables it for the account. The
@@ -91,19 +91,41 @@ analysis reports as warnings.
 
 ## Build, validate, deploy
 
-Run from `infra/`. `samconfig.toml` holds the defaults (stack `sudohire-dev`,
-`CAPABILITY_IAM`, change set confirmation, managed artifact bucket).
+The build runs in Docker and stack parameters come from a file per stage.
+
+| File | Purpose |
+| --- | --- |
+| `params/dev.json`, `params/prod.json` | Every non-secret stack parameter for that stage, in CloudFormation's `ParameterKey`/`ParameterValue` format. Edit the `change-me` values before the first deploy. Commit them: they hold no secrets. |
+| `samconfig.toml` | `use_container = true`: `sam build` installs the layer inside AWS's Lambda build image (`public.ecr.aws/sam/build-python3.12`, arm64), so PyMuPDF, grpcio and cryptography wheels match the runtime exactly. |
+| `deploy.sh` | validate, container build, package, then `aws cloudformation deploy --parameter-overrides file://params/<stage>.json` (`sam deploy` cannot read a parameter file; the AWS CLI can), then the Bedrock warm-up. |
+
+Docker must be running. The layer targets arm64, so an x86 machine needs
+arm64 emulation: Docker Desktop (Mac, Windows) has it built in; on Linux run
+`docker run --privileged --rm tonistiigi/binfmt --install arm64` once. Only
+wheels are installed, nothing is compiled, so emulation is slow but works.
 
 ```bash
-cd infra
-sam validate --lint                      # SAM + cfn-lint checks
-sam build                                # builds the layer for arm64 into .aws-sam/
-sam deploy --guided                      # first time: asks for FirebaseProjectId etc. and saves them
-sam deploy                               # later deploys
-sam deploy --config-env prod             # prod stage, stack sudohire-prod
+infra/deploy.sh dev                 # build + deploy stack sudohire-dev + warm Bedrock
+infra/deploy.sh prod --dry-run      # create a change set for sudohire-prod and stop, to review it
+infra/deploy.sh prod
 ```
 
-After each deploy:
+The same steps by hand (PowerShell or without bash), from `infra/`:
+
+```bash
+sam validate --lint
+sam build                                   # in Docker, from samconfig.toml
+sam package --resolve-s3 --output-template-file .aws-sam/packaged-dev.yaml
+aws cloudformation deploy --template-file .aws-sam/packaged-dev.yaml --stack-name sudohire-dev \
+  --capabilities CAPABILITY_IAM --parameter-overrides file://params/dev.json --tags project=sudohire stage=dev
+```
+
+`tests/unit/test_infra_params.py` checks each parameter file against the
+template: every required parameter present, no unknown names, values inside
+`AllowedValues`/`AllowedPattern`/min-max, the stage matching the file name,
+and no secret-looking keys.
+
+After a deploy (deploy.sh does the warm-up itself):
 
 ```bash
 STACK=sudohire-dev
