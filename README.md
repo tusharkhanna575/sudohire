@@ -3,6 +3,12 @@
 ## Requirements
 
 - Python 3.10 or newer
+## Deployment (AWS)
+
+The API deploys with AWS SAM as API Gateway (REST) -> one Lambda running
+FastAPI through Mangum. Setup, secrets, commands and the Bedrock warm-up are
+in [infra/README.md](infra/README.md).
+
 ## Frontend (Streamlit)
 
 The web app lives in `frontend/`, separate from the API in `src/`. It talks to

@@ -12,17 +12,18 @@ dependencies = [
     "uvicorn[standard]",
     "pydantic-settings",
     "python-dotenv",
-    "pymupdf>=1.24",
+    "pymupdf>=1.24,<2",
     "python-multipart",
     "google-genai>=3.0,<4",
     "google-auth>=2.40",
     "httpx",
     "boto3>=1.45,<2",
     "firebase-admin>=7.8,<8",
+    "mangum>=0.19,<1",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "pytest-cov", "httpx", "ruff", "pylint"]
+dev = ["pytest", "pytest-cov", "httpx", "ruff", "pylint", "pyyaml", "cfn-lint"]
 
 [tool.setuptools]
 package-dir = {"" = "src"}
