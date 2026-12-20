@@ -11,7 +11,7 @@ import pytest
 pytest.importorskip("streamlit")
 from streamlit.testing.v1 import AppTest
 
-APP = str(Path(__file__).resolve().parents[2] / "frontend" / "app.py")
+APP = str(Path(__file__).resolve().parents[3] / "frontend" / "app.py")
 ENV = {
     "SUDOHIRE_API_BASE_URL": "http://localhost:8000",
     "SUDOHIRE_APP_URL": "http://localhost:8501/",
