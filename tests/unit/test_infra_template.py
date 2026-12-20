@@ -8,43 +8,22 @@ every resource against the CloudFormation spec.
 import importlib.util
 import json
 import re
-from pathlib import Path
 
 import pytest
-import yaml
+from cfn_template import ROOT, TEMPLATE, load_template
 
 from core.config import Settings
 from core.secrets import PREFIX_ENV_VAR, SECRET_PARAMETERS
 
-ROOT = Path(__file__).resolve().parents[2]
-TEMPLATE = ROOT / "infra" / "template.yaml"
 SRC = ROOT / "src"
 
 API_GATEWAY_TIMEOUT_SECONDS = 29
 LAMBDA_SYNC_PAYLOAD_BYTES = 6 * 1024 * 1024
 
 
-class _CfnLoader(yaml.SafeLoader):
-    """SafeLoader that keeps CloudFormation short-form tags (!Ref, !Sub, ...) as dicts."""
-
-
-def _cfn_tag(loader, tag_suffix, node):
-    name = "Ref" if tag_suffix == "Ref" else f"Fn::{tag_suffix}"
-    if isinstance(node, yaml.ScalarNode):
-        value = loader.construct_scalar(node)
-    elif isinstance(node, yaml.SequenceNode):
-        value = loader.construct_sequence(node, deep=True)
-    else:
-        value = loader.construct_mapping(node, deep=True)
-    return {name: value}
-
-
-_CfnLoader.add_multi_constructor("!", _cfn_tag)
-
-
 @pytest.fixture(scope="module")
 def template() -> dict:
-    return yaml.load(TEMPLATE.read_text(encoding="utf-8"), Loader=_CfnLoader)
+    return load_template()
 
 
 @pytest.fixture(scope="module")
@@ -237,40 +216,63 @@ def test_functions_trace_and_log_to_groups_with_retention(template, resources):
 
 @pytest.mark.parametrize("function", ["ApiFunction", "WarmupFunction"])
 def test_handler_points_at_real_code(resources, function):
-    module, attr = resources[function]["Properties"]["Handler"].rsplit(".", 1)
+    (command,) = resources[function]["Properties"]["ImageConfig"]["Command"]
+    module, attr = command.rsplit(".", 1)
     path = SRC / f"{module}.py"
     assert path.is_file()
     assert re.search(rf"^(def {attr}\(|{attr} = )", path.read_text(encoding="utf-8"), re.MULTILINE)
     assert importlib.util.find_spec(module) is not None
 
 
-def _requirement_names(path: Path) -> set[str]:
-    names = set()
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.split("#", 1)[0].strip()
-        if line:
-            names.add(re.split(r"[\[<>=!~;\s]", line, maxsplit=1)[0].lower())
-    return names
+@pytest.mark.parametrize("function", ["ApiFunction", "WarmupFunction"])
+def test_functions_are_arm64_images_built_from_the_dockerfile(template, resources, function):
+    assert template["Globals"]["Function"]["Architectures"] == ["arm64"]
+    fn = resources[function]
+    assert fn["Properties"]["PackageType"] == "Image"
+    meta = fn["Metadata"]
+    context = (TEMPLATE.parent / meta["DockerContext"]).resolve()
+    assert context == ROOT
+    assert (context / meta["Dockerfile"]).is_file()
 
 
-def test_layer_requirements_match_runtime_requirements():
-    runtime = (ROOT / "requirements.txt").read_text(encoding="utf-8")
-    layer = (ROOT / "infra" / "layer" / "requirements.txt").read_text(encoding="utf-8")
-
-    def lines(text):
-        return {
-            line.split("#", 1)[0].strip()
-            for line in text.splitlines()
-            if line.split("#", 1)[0].strip()
-        }
-
-    # Same pins, minus the local dev server.
-    assert lines(layer) == {line for line in lines(runtime) if not line.startswith("uvicorn")}
-    assert "mangum" in _requirement_names(ROOT / "infra" / "layer" / "requirements.txt")
+def _dockerfile() -> str:
+    return (ROOT / "Dockerfile").read_text(encoding="utf-8")
 
 
-def test_cfn_lint_passes():
+def test_dockerfile_uses_lambda_python_base_and_runtime_requirements():
+    dockerfile = _dockerfile()
+    assert re.search(r"^FROM public\.ecr\.aws/lambda/python:3\.12\b", dockerfile, re.MULTILINE)
+    assert "COPY requirements.txt" in dockerfile
+    assert "pip install --no-cache-dir -r" in dockerfile
+    assert "COPY src/ ${LAMBDA_TASK_ROOT}/" in dockerfile
+    assert 'CMD ["lambda_handler.handler"]' in dockerfile
+    requirements = (ROOT / "requirements.txt").read_text(encoding="utf-8")
+    assert re.search(r"^mangum\b", requirements, re.MULTILINE)
+
+
+def test_dockerignore_is_an_allow_list_that_keeps_secrets_out():
+    lines = [
+        line.strip()
+        for line in (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+    assert lines[0] == "*"  # ignore everything ...
+    allowed = {line[1:] for line in lines if line.startswith("!")}
+    assert allowed == {"requirements.txt", "src/"}  # ... except these
+    # Nothing under src/ is a secrets file that the allow-list would let in.
+    assert not list(SRC.rglob(".env*")) and not list(SRC.rglob("secrets.toml"))
+
+
+@pytest.mark.parametrize("path", [TEMPLATE, TEMPLATE.parent / "ecr.yaml"], ids=lambda p: p.name)
+def test_cfn_lint_passes(path):
     """cfn-lint expands the SAM transform locally and checks every resource and property."""
     lint = pytest.importorskip("cfnlint.api")
-    matches = lint.lint_file(TEMPLATE)
+    matches = lint.lint_file(path)
     assert not matches, "\n".join(str(m) for m in matches)
+
+
+def test_ecr_repository_scans_and_expires_images():
+    repo = load_template(TEMPLATE.parent / "ecr.yaml")["Resources"]["Repository"]["Properties"]
+    assert repo["ImageScanningConfiguration"]["ScanOnPush"] is True
+    assert repo["EmptyOnDelete"] is False
+    assert "expire" in repo["LifecyclePolicy"]["LifecyclePolicyText"]["Fn::Sub"]
