@@ -7,8 +7,8 @@ text to AnalysisService in a worker thread, because the provider SDKs block.
 
 Authentication: main.py requires a verified Firebase ID token on this router
 (401 without one). That token identifies the user only. For Vertex AI the
-client also sends the user's Google OAuth access token from the PKCE flow
-(api.routes.auth) in X-Google-Access-Token, plus X-Vertex-Project; Google
+client also sends the user's Google access token from their sign-in in
+X-Google-Access-Token, plus X-Vertex-Project; Google
 confirms the token before the analysis starts. Bedrock ignores those headers.
 
 Errors:

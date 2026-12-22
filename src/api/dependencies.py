@@ -4,9 +4,9 @@ Authentication (step 12): get_current_user verifies the Firebase ID token in
 ``Authorization: Bearer <token>`` and returns the caller as an
 AuthenticatedUser. main.py puts it in front of every router except health.
 
-Credentials for Vertex AI (step 13): the user gets a Google OAuth access
-token through the PKCE flow (api.routes.auth, services.oauth_service). The
-Streamlit server keeps it in session memory and sends it with each Vertex AI
+Credentials for Vertex AI: the user's Google sign-in in the Streamlit app
+also grants a Google access token with the Vertex AI scope. The Streamlit
+server keeps it in session memory and sends it with each Vertex AI
 request in X-Google-Access-Token, with the Google Cloud project and region in
 X-Vertex-Project and X-Vertex-Location. It cannot go in Authorization, which
 carries the Firebase ID token: signing in to sudohire grants no Vertex AI

@@ -1,7 +1,7 @@
 """Per-request credentials for providers that act as the signed-in user.
 
 Vertex AI runs in the user's own Google Cloud project with the user's
-OAuth access token (from the PKCE flow in services.oauth_service). The token is held in a
+access token (from their Google sign-in, checked by services.oauth_service). It is held in a
 pydantic SecretStr, so repr(), str() and model_dump_json() show asterisks,
 and the object lives only as long as the request that created it.
 

@@ -8,7 +8,7 @@ SDK talks to Vertex AI when built with `vertexai=True`, and it accepts any
 
 How a call is authenticated:
 
-- The user's short-lived OAuth access token (from the PKCE flow) is wrapped
+- The user's short-lived access token (from their Google sign-in) is wrapped
   in `google.oauth2.credentials.Credentials(token=...)`. It has no refresh
   token, so the SDK cannot refresh it; when it expires Google answers 401
   and the user signs in again.

@@ -189,11 +189,10 @@ def test_execution_role_actions_are_named(oidc):
 def test_boundary_covers_what_the_app_template_grants(oidc):
     boundary = oidc["LambdaPermissionsBoundary"]["Properties"]["PolicyDocument"]["Statement"]
     allowed = {a for s in boundary for a in _as_list(s["Action"])}
-    assert {"bedrock:InvokeModel", "ssm:GetParameters", "logs:PutLogEvents"} <= allowed
+    assert {"bedrock:InvokeModel", "logs:PutLogEvents"} <= allowed
     assert "xray:PutTraceSegments" in allowed
-    assert not any(a.startswith(("iam:", "sts:")) for a in allowed)
-    (ssm,) = [s for s in boundary if s["Sid"] == "ReadOwnSecrets"]
-    assert ssm["Resource"]["Fn::Sub"].endswith(":parameter/sudohire/${Stage}/*")
+    # The app reads no secrets, so its functions may not either.
+    assert not any(a.startswith(("iam:", "sts:", "ssm:", "secretsmanager:")) for a in allowed)
 
 
 # --- the app template uses the boundary ----------------------------------------------

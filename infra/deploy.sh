@@ -23,7 +23,7 @@
 # this role instead of the caller's own permissions. The CI deploy role
 # (infra/github-oidc.yaml) may only deploy this way; .github/workflows/deploy.yml sets it.
 #
-# Secrets are not handled here: they are SSM SecureString parameters (see infra/README.md).
+# No secrets are needed: the API holds none (see infra/README.md).
 set -euo pipefail
 
 usage() { echo "usage: $0 dev|prod [--dry-run]" >&2; exit 2; }

@@ -1,7 +1,7 @@
 # SAM CLI defaults. Run sam commands from infra/.
 # Deploys go through deploy.sh: it creates the ECR repository, pushes the image
 # and passes params/<stage>.json to CloudFormation (sam deploy cannot read a
-# parameter file). Secrets live in SSM Parameter Store.
+# parameter file). The API needs no secrets.
 version = 0.1
 
 [default.global.parameters]
