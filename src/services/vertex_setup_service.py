@@ -10,9 +10,10 @@ this service:
 2. lists the user's active projects (Resource Manager v3 projects.search),
    newest first;
 3. probes up to ``vertex_setup_max_projects`` of them in parallel with a
-   Vertex AI countTokens call. countTokens is free and fails the same way
-   generateContent would when the Vertex AI API is off, billing is missing
-   or the user lacks the Vertex AI User role;
+   one-token generateContent call, the same method the analysis uses, so it
+   needs the same scope, API, billing and Vertex AI User role. The free
+   countTokens is not an option: Google accepts only the broad cloud-platform
+   scope for it, so with the aiplatform scope it fails in every project;
 4. picks the newest project that answered, and reports the others with the
    reason and a console link to fix it.
 
@@ -21,7 +22,9 @@ and is never logged. Google's error text is reduced to fixed status codes.
 
 Quota and billing: projects.search runs against the OAuth client's own
 project (so the Cloud Resource Manager API must be enabled there); the
-countTokens probes run in each user's project and cost nothing.
+probes run in each user's project. A probe that succeeds is billed there as a
+tiny Gemini call (a one-word prompt, at most one answer token, plus any
+thinking tokens Google adds); a refused one is not billed.
 """
 
 from __future__ import annotations
@@ -34,7 +37,7 @@ from typing import Literal
 import httpx
 from pydantic import SecretStr
 
-from core.config import PROJECT_LIST_SCOPES, Settings, get_settings
+from core.config import PROJECT_LIST_SCOPES, VERTEX_ACCEPTED_SCOPES, Settings, get_settings
 from providers.credentials import PROJECT_ID_PATTERN
 from services.oauth_service import (
     GoogleOAuthService,
@@ -52,12 +55,28 @@ VERTEX_ENDPOINT = "https://aiplatform.googleapis.com/v1"
 _SEARCH_PAGE_SIZE = 100
 
 ProjectStatus = Literal[
-    "ready", "api_disabled", "billing_disabled", "permission_denied", "unchecked", "error"
+    "ready",
+    "api_disabled",
+    "billing_disabled",
+    "permission_denied",
+    "scope_insufficient",
+    "unchecked",
+    "error",
 ]
-SetupProblem = Literal["no_projects", "no_ready_project", "cannot_list_projects"]
+SetupProblem = Literal[
+    "no_projects", "no_ready_project", "cannot_list_projects", "scope_insufficient"
+]
 
 CONSOLE = "https://console.cloud.google.com"
 CREATE_PROJECT_URL = f"{CONSOLE}/projectcreate"
+#: google.rpc.ErrorInfo reasons the user can act on. Any other failure is
+#: "error": a 403 alone does not prove that the user lacks the IAM role.
+_STATUS_BY_REASON: dict[str, ProjectStatus] = {
+    "SERVICE_DISABLED": "api_disabled",
+    "BILLING_DISABLED": "billing_disabled",
+    "IAM_PERMISSION_DENIED": "permission_denied",
+    "ACCESS_TOKEN_SCOPE_INSUFFICIENT": "scope_insufficient",
+}
 _FIX_URLS = {
     "api_disabled": CONSOLE + "/apis/library/aiplatform.googleapis.com?project={p}",
     "billing_disabled": CONSOLE + "/billing/linkedaccount?project={p}",
@@ -137,12 +156,21 @@ class VertexSetupService:
         checks = [_check(p, s) for p, s in zip(to_probe, statuses, strict=True)]
         checks += [_check(p, "unchecked") for p in rest]
         chosen = next((c.project_id for c in checks if c.status == "ready"), None)
-        problem: SetupProblem | None = None if chosen else "no_ready_project"
+        problem: SetupProblem | None = None
+        if not chosen:
+            # The scope belongs to the token, not to a project: nothing to fix in IAM.
+            problem = (
+                "scope_insufficient" if "scope_insufficient" in statuses else "no_ready_project"
+            )
         logger.info(
-            "Vertex AI setup | projects=%d | probed=%d | ready=%d",
+            "Vertex AI setup | projects=%d | probed=%d | ready=%d | vertex_scopes=%s",
             len(projects),
             len(to_probe),
             sum(c.status == "ready" for c in checks),
+            # Our own constants, so nothing from the token is logged.
+            ",".join(
+                sorted(s.rsplit("/", 1)[-1] for s in VERTEX_ACCEPTED_SCOPES & set(info.scopes))
+            ),
         )
         return VertexSetup(chosen, location, info.expires_in, tuple(checks), problem)
 
@@ -213,23 +241,27 @@ class VertexSetupService:
         location = self._settings.vertex_default_location
         url = (
             f"{VERTEX_ENDPOINT}/projects/{project_id}/locations/{location}"
-            f"/publishers/google/models/{self._settings.vertex_model}:countTokens"
+            f"/publishers/google/models/{self._settings.vertex_model}:generateContent"
         )
-        body = {"contents": [{"role": "user", "parts": [{"text": "ping"}]}]}
+        body = {
+            "contents": [{"role": "user", "parts": [{"text": "ping"}]}],
+            "generationConfig": {"maxOutputTokens": 1},
+        }
         try:
             response = self._get("POST", url, token, json=body)
         except httpx.HTTPError:
+            logger.warning("Vertex AI setup | step=probe | error=network")
             return "error"
         if response.status_code == 200:
             return "ready"
         reason = _error_reason(response)
-        if reason == "SERVICE_DISABLED":
-            return "api_disabled"
-        if reason == "BILLING_DISABLED":
-            return "billing_disabled"
-        if response.status_code == 403:
-            return "permission_denied"
-        return "error"
+        logger.warning(
+            "Vertex AI setup | step=probe | status=%s | google_status=%s | reason=%s",
+            response.status_code,
+            _error_status(response),
+            reason,
+        )
+        return _STATUS_BY_REASON.get(reason, "error")
 
 
 def _check(project: _Project, status: ProjectStatus) -> ProjectCheck:
@@ -254,6 +286,15 @@ def _error_reason(response: httpx.Response) -> str:
             if reason.replace("_", "").isalnum() and len(reason) <= 64:
                 return reason
     return "unknown"
+
+
+def _error_status(response: httpx.Response) -> str:
+    """Google's canonical status (e.g. PERMISSION_DENIED), as a safe token."""
+    try:
+        status = str(response.json()["error"]["status"])
+    except (ValueError, KeyError, TypeError):
+        return "unknown"
+    return status if status.replace("_", "").isalnum() and len(status) <= 64 else "unknown"
 
 
 def get_vertex_setup_service() -> VertexSetupService:
