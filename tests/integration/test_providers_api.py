@@ -1,10 +1,18 @@
 """GET /providers and POST /providers/vertex_ai/setup over the real app and FakeGoogle."""
 
+import json
+
 import httpx
 import pytest
 from fake_google_oauth import google_error
 
-from core.config import PROJECTS_READONLY_SCOPE, VERTEX_AI_SCOPE, Settings, get_settings
+from core.config import (
+    CLOUD_PLATFORM_SCOPE,
+    PROJECTS_READONLY_SCOPE,
+    VERTEX_AI_SCOPE,
+    Settings,
+    get_settings,
+)
 
 PREFIX = "/api/v1"
 SETUP = f"{PREFIX}/providers/vertex_ai/setup"
@@ -70,16 +78,45 @@ def test_setup_picks_newest_ready_project_and_explains_the_rest(api_client, fake
     assert "secret details" not in response.text
 
 
-def test_setup_probes_global_count_tokens_with_bearer(api_client, fake_google):
+def test_setup_probes_global_generate_content_with_bearer(api_client, fake_google):
     fake_google.add_token("ya29.user", scope=BOTH_SCOPES)
     fake_google.add_project("only-one-1", "2026-01-01T00:00:00Z")
     assert setup(api_client).json()["project_id"] == "only-one-1"
-    probe = next(r for r in fake_google.requests if r.url.path.endswith(":countTokens"))
+    probe = next(r for r in fake_google.requests if r.url.path.endswith(":generateContent"))
     assert probe.url.path == (
         "/v1/projects/only-one-1/locations/global/publishers/google/models/"
-        f"{get_settings().vertex_model}:countTokens"
+        f"{get_settings().vertex_model}:generateContent"
     )
     assert probe.headers["Authorization"] == "Bearer ya29.user"
+    assert json.loads(probe.content)["generationConfig"] == {"maxOutputTokens": 1}  # billed: tiny
+
+
+def test_setup_accepts_a_cloud_platform_token(api_client, fake_google):
+    fake_google.add_token("ya29.user", scope=f"openid email {CLOUD_PLATFORM_SCOPE}")
+    fake_google.add_project("only-one-1", "2026-01-01T00:00:00Z")
+    assert setup(api_client).json()["project_id"] == "only-one-1"
+
+
+def test_setup_reports_a_scope_problem_apart_from_a_missing_role(api_client, fake_google):
+    fake_google.add_token("ya29.user", scope=BOTH_SCOPES)
+    fake_google.add_project(
+        "only-one-1", "2026-01-01T00:00:00Z", vertex="ACCESS_TOKEN_SCOPE_INSUFFICIENT"
+    )
+    body = setup(api_client).json()
+    assert (body["project_id"], body["problem"]) == (None, "scope_insufficient")
+    assert body["projects"][0]["status"] == "scope_insufficient"
+    assert body["projects"][0]["fix_url"] is None
+
+
+def test_setup_does_not_blame_iam_for_an_unknown_403(api_client, fake_google, caplog):
+    fake_google.add_token("ya29.user", scope=BOTH_SCOPES)
+    fake_google.add_project("only-one-1", "2026-01-01T00:00:00Z", vertex="SOMETHING_NEW")
+    with caplog.at_level("INFO"):
+        body = setup(api_client).json()
+    assert body["projects"][0]["status"] == "error"
+    assert "status=403 | google_status=PERMISSION_DENIED | reason=SOMETHING_NEW" in caplog.text
+    assert "vertex_scopes=aiplatform" in caplog.text
+    assert "secret details" not in caplog.text
 
 
 def test_setup_with_no_projects_links_to_project_creation(api_client, fake_google):

@@ -132,7 +132,9 @@ def test_vertex_state_counts_down_and_switches_only_to_ready_projects():
         vertex.with_project("off-1")
 
 
-@pytest.mark.parametrize("problem", ["no_projects", "no_ready_project", "cannot_list_projects"])
+@pytest.mark.parametrize(
+    "problem", ["no_projects", "no_ready_project", "cannot_list_projects", "scope_insufficient"]
+)
 def test_every_vertex_problem_has_a_message(problem):
     assert len(p.vertex_problem(problem)) > 40
 

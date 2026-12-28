@@ -249,8 +249,9 @@ PROJECT_STATUS_LABELS = {
     "api_disabled": "Vertex AI API is not enabled",
     "billing_disabled": "billing is not set up",
     "permission_denied": "you lack the Vertex AI User role",
+    "scope_insufficient": "your sign-in did not grant enough Google access",
     "unchecked": "not checked",
-    "error": "Vertex AI did not answer",
+    "error": "the Vertex AI check failed; try again",
 }
 PROJECT_FIX_LABELS = {
     "api_disabled": "Enable the API",
@@ -270,6 +271,13 @@ def vertex_problem(problem: str | None) -> str:
         return (
             "sudohire was not allowed to see your Google Cloud projects. Sign out, sign in "
             "again and leave every permission ticked."
+        )
+    if problem == "scope_insufficient":
+        return (
+            "Google says this sign-in does not include enough access to call Vertex AI. Your "
+            "projects' IAM roles are not the problem. Sign out, sign in again and leave every "
+            "permission ticked. If it happens again, the site owner must check the Google "
+            "scopes in the app's sign-in settings."
         )
     return (
         "None of your Google Cloud projects can run Vertex AI yet. Fix one of them, "

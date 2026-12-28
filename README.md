@@ -91,7 +91,10 @@ One Google sign-in, two separate tokens, on purpose:
 **Vertex AI configures itself.** After sign-in the frontend calls
 `POST /api/v1/providers/vertex_ai/setup`. The API lists the user's active
 Google Cloud projects, newest first, and probes up to 8 of them in parallel
-with a free Vertex AI `countTokens` call on the `global` endpoint. It picks
+with a one-token Gemini `generateContent` call on the `global` endpoint. Each
+project that answers is billed for that tiny call, on every check; refused
+calls are not billed. (`countTokens` is free, but Google accepts only the
+broad `cloud-platform` scope for it.) The API picks
 the newest project that answers. The user types no project id or region. If
 no project works, the app says why for each one (API off, no billing, no
 Vertex AI User role) and links to the console page that fixes it
@@ -442,7 +445,8 @@ when a deploy fails) is in [infra/README.md](infra/README.md).
 Known gaps: the job-fit weights are not calibrated against hiring outcomes;
 the skill taxonomy is hand-curated and will miss niche skills; the narrow
 `aiplatform` scope is documented by Google but has not been tested against a
-live project yet (`GOOGLE_OAUTH_SCOPE` can fall back to `cloud-platform`).
+live project yet (the `scope` in the frontend's `secrets.toml` can fall back
+to `cloud-platform`, which the API also accepts).
 
 ## Repository layout
 

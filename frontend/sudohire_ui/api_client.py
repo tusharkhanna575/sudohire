@@ -38,7 +38,9 @@ class VertexAccess:
 class VertexProject:
     project_id: str
     display_name: str
-    status: str  # ready, api_disabled, billing_disabled, permission_denied, unchecked, error
+    # ready, api_disabled, billing_disabled, permission_denied, scope_insufficient,
+    # unchecked, error
+    status: str
     fix_url: str | None = None
 
 
