@@ -23,6 +23,7 @@ st.session_state, per browser session). Nothing is logged or written to disk.
 from __future__ import annotations
 
 import logging
+import os
 import time
 from pathlib import Path
 
@@ -44,6 +45,7 @@ from sudohire_ui.session import (
     clear_session,
     current_vertex,
 )
+from sudohire_ui.sign_in import MISSING_ACCESS_MESSAGES, OLD_SIGN_IN, missing_access_reason
 from sudohire_ui.validation import (
     validate_job_description,
     validate_resume,
@@ -139,6 +141,22 @@ def google_access_token() -> str | None:
     return token if isinstance(token, str) and token else None
 
 
+def explain_missing_access() -> None:
+    """Say why the sign-in has no access token. Signing in again fixes only one cause."""
+    auth = st.secrets.get("auth", {}) if auth_configured() else {}
+    changed_at = max(
+        (os.path.getmtime(f) for f in st.get_option("secrets.files") if os.path.isfile(f)),
+        default=None,
+    )
+    reason = missing_access_reason(auth.get("expose_tokens"), st.user.get("iat"), changed_at)
+    if reason == OLD_SIGN_IN:
+        sign_in_again(MISSING_ACCESS_MESSAGES[reason])
+    st.error(MISSING_ACCESS_MESSAGES[reason])
+    if st.button("Sign out", key="sign_out_missing_access"):
+        sign_out()
+    st.stop()
+
+
 def render_health_badge(cfg: FrontendConfig) -> None:
     """The API status pill at the top right, refreshed every HEALTH_POLL_SECONDS."""
     st.markdown(BADGE_CSS, unsafe_allow_html=True)
@@ -166,8 +184,8 @@ def render_landing() -> None:
     )
     if not auth_configured():
         st.error(
-            "Sign-in is not configured: copy .streamlit/secrets.toml.example to "
-            ".streamlit/secrets.toml and fill in the [auth] section."
+            "Sign-in is not configured. From the repo root, run "
+            "`python scripts/setup_local.py`, then restart Streamlit."
         )
         return
     if st.button("Sign in with Google", type="primary"):
@@ -186,7 +204,10 @@ def ensure_firebase_session() -> FirebaseSession:
 
     google_id_token = st.user.tokens.get("id")
     if not google_id_token:
-        st.error('Sign-in is misconfigured: set expose_tokens = "id" under [auth].')
+        st.error(
+            'Sign-in is misconfigured: expose_tokens under [auth] must be ["id", "access"]. '
+            "From the repo root, run `python scripts/setup_local.py`, then sign out and in again."
+        )
         if st.button("Sign out"):
             sign_out()
         st.stop()
@@ -242,10 +263,7 @@ def ensure_vertex() -> VertexState | None:
         return vertex
     token = google_access_token()
     if token is None:
-        sign_in_again(
-            "Sign in again so sudohire can use Vertex AI in your Google Cloud "
-            "(your Google sign-in did not include that access)."
-        )
+        explain_missing_access()
     with st.spinner("Finding your Google Cloud project for Vertex AI…"):
         try:
             setup = get_api().setup_vertex(firebase_token(), token)
@@ -408,7 +426,10 @@ def main() -> None:
     try:
         cfg = get_config()
     except ConfigError as exc:
-        st.error(f"Configuration error: {exc}. See frontend/.env.example.")
+        st.error(
+            f"Configuration error: {exc}. "
+            "From the repo root, run `python scripts/setup_local.py`, then restart Streamlit."
+        )
         st.stop()
 
     render_health_badge(cfg)

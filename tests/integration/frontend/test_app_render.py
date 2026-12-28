@@ -315,13 +315,38 @@ def test_no_projects_links_to_project_creation(signed_in):
     assert any("no Google Cloud project yet" in w.value for w in at.warning)
 
 
-def test_sign_in_without_access_token_asks_to_sign_in_again(signed_in):
+@pytest.mark.parametrize(
+    ("expose_tokens", "signed_in_at", "expected"),
+    [
+        ("id", 9e11, "python scripts/setup_local.py"),
+        (["id", "access"], 1, "changed after you signed in"),
+        (["id", "access"], 9e11, "WEBSOCKETS_MAX_LINE_LENGTH"),
+    ],
+)
+def test_missing_access_token_names_the_cause(
+    signed_in, monkeypatch, tmp_path, expose_tokens, signed_in_at, expected
+):
+    import streamlit as st
+
     at, calls = signed_in
+    secrets_file = tmp_path / "secrets.toml"
+    secrets_file.write_text("")
+    real_get_option = st.get_option
+    monkeypatch.setattr(
+        st,
+        "get_option",
+        lambda key: [str(secrets_file)] if key == "secrets.files" else real_get_option(key),
+    )
+    at.secrets["auth"] = {"expose_tokens": expose_tokens}
     at.user["tokens"] = {"id": "google-id-token"}
+    at.user["iat"] = signed_in_at
     at.run()
     assert not at.exception
     assert calls["setup"] == 0
-    assert any("Sign in again" in w.value for w in at.warning)
+    assert expected in " ".join(str(e.value) for e in [*at.error, *at.warning])
+    # Signing in again is offered only when it helps.
+    offered = any(b.label == "Sign in again" for b in at.button)
+    assert offered == ("changed after" in expected)
 
 
 def test_expired_google_token_asks_to_sign_in_again(signed_in, monkeypatch):

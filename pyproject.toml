@@ -23,7 +23,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "pytest-cov", "httpx", "ruff", "pylint", "pyyaml", "cfn-lint"]
+dev = ["pytest", "pytest-cov", "httpx", "ruff", "pylint", "pyyaml", "cfn-lint", "tomlkit"]
 
 [tool.setuptools]
 package-dir = {"" = "src"}
@@ -33,7 +33,7 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src", "frontend", "tests/support"]
+pythonpath = ["src", "frontend", "scripts", "tests/support"]
 addopts = ["--strict-markers", "-ra"]
 markers = [
     "unit: one module in isolation (set automatically for tests/unit)",
@@ -61,7 +61,7 @@ exclude_also = [
 [tool.ruff]
 line-length = 100
 target-version = "py310"
-src = ["src", "frontend"]
+src = ["src", "frontend", "scripts"]
 
 [tool.pylint.main]
 # Score covers application code; Ruff already lints tests and style.

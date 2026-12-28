@@ -196,9 +196,17 @@ path.
 python3.12 -m venv .venv
 source .venv/bin/activate            # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
-cp .env.example .env                 # fill in FIREBASE_PROJECT_ID at least
+python scripts/setup_local.py        # creates or updates the config files
 python -m uvicorn main:app --app-dir src --port 8000 --reload
 ```
+
+`setup_local.py` creates or updates `.env`, `frontend/.env` and
+`frontend/.streamlit/secrets.toml` from the committed examples. It keeps the
+values you filled in, asks only for the ones it cannot work out, and keeps the
+OAuth client id and Firebase project id equal across the files. It never
+prints secrets, and saves the previous version of a changed file as
+`<name>.bak`. Run it again after pulling changes; `--check` reports without
+changing anything.
 
 `python -m uvicorn` runs the uvicorn installed in the venv rather than one
 elsewhere on your path. `--app-dir src` is needed because modules sit
@@ -303,14 +311,13 @@ token, the Google access token and the verifier are never put in a cookie.
 ### Run locally
 
 ```bash
-# 1. API (terminal 1), from the repo root, with the API's .env filled in
+# 1. API (terminal 1), from the repo root
 pip install -e ".[dev]"
+python scripts/setup_local.py
 python -m uvicorn main:app --app-dir src --port 8000 --reload
 
 # 2. Frontend (terminal 2)
 pip install -r frontend/requirements.txt
-cp frontend/.env.example frontend/.env                                    # fill in
-cp frontend/.streamlit/secrets.toml.example frontend/.streamlit/secrets.toml  # fill in
 cd frontend && streamlit run app.py
 ```
 
@@ -319,14 +326,15 @@ Open http://localhost:8501.
 One-time Google and Firebase setup:
 
 - Firebase console > Authentication > Sign-in method: enable **Google**.
-  Copy the web API key and project id into `frontend/.env`
-  (`FIREBASE_API_KEY`, `FIREBASE_PROJECT_ID`). Restrict the key to the
+  `setup_local.py` asks for the web API key and project id shown under
+  Project settings. Restrict the key to the
   Identity Toolkit and Token Service APIs.
 - `secrets.toml` `[auth]`: use the OAuth "Web application" client in the
   Firebase project's Google Cloud project (Firebase creates one), and add
   `http://localhost:8501/oauth2callback` as an authorized redirect URI.
-- Vertex AI: set the API's `GOOGLE_OAUTH_CLIENT_ID` to the same client id as
-  `secrets.toml` (the API only accepts access tokens issued to it), and
+- Vertex AI: the API's `GOOGLE_OAUTH_CLIENT_ID` must be the same client id as
+  in `secrets.toml` (`setup_local.py` keeps them equal), because the API only
+  accepts access tokens issued to it. Also
   enable the **Cloud Resource Manager API** in that client's Google Cloud
   project (project listing is billed to the client's project; it is free).
   While the OAuth consent screen is in Testing, add each user as a test user.
@@ -462,6 +470,7 @@ src/                     API (modules directly under src/, no package folder)
   utils/                 JSON extraction from model replies
 frontend/                Streamlit app and its pure modules (sudohire_ui/)
 tests/                   unit/, integration/, contract/, support/
+scripts/setup_local.py   creates and updates the local config files
 infra/                   SAM template, ECR and OIDC stacks, params, deploy.sh
 docs/decisions/          architecture decision records
 Dockerfile               Lambda container image

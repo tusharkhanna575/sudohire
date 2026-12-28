@@ -17,6 +17,8 @@ ENV/
 # Streamlit secrets (st.login client secret, cookie secret)
 .streamlit/secrets.toml
 **/.streamlit/secrets.toml
+**/.streamlit/secrets.toml.*
+!**/.streamlit/secrets.toml.example
 
 # Build and distribution
 build/
