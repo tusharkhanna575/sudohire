@@ -12,7 +12,7 @@ import setup_local as sl
 from core.config import PROJECTS_READONLY_SCOPE, VERTEX_AI_SCOPE
 
 REPO = Path(__file__).resolve().parents[2]
-FILES = (sl.API_ENV, sl.WEB_ENV, sl.SECRETS)
+FILES = (sl.API_ENV, sl.WEB_ENV, sl.SIGN_IN_TOML)
 CLIENT = "123-abc.apps.googleusercontent.com"
 ANSWERS = {
     sl.PROJECT_ID: "my-project-1",
@@ -42,13 +42,13 @@ def root(tmp_path, monkeypatch):
     for name in FILES:
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / f"{name}.example", tmp_path / f"{name}.example")
-        for key in dotenv_values(REPO / f"{name}.example") if name != sl.SECRETS else ():
+        for key in dotenv_values(REPO / f"{name}.example") if name != sl.SIGN_IN_TOML else ():
             monkeypatch.delenv(key, raising=False)
     return tmp_path
 
 
 def _auth(root: Path) -> dict:
-    return tomllib.loads((root / sl.SECRETS).read_text())["auth"]
+    return tomllib.loads((root / sl.SIGN_IN_TOML).read_text())["auth"]
 
 
 def _env(root: Path, name: str) -> dict:
@@ -92,7 +92,7 @@ def test_creates_all_files_and_asks_each_value_once(root, capsys):
 
 def test_upgrades_an_outdated_secrets_file_in_place(root, capsys):
     assert sl.main([], root, ANSWERS.get) == 0
-    (root / sl.SECRETS).write_text(OLD_SECRETS)
+    (root / sl.SIGN_IN_TOML).write_text(OLD_SECRETS)
 
     assert sl.main([], root, _never_ask) == 0
     auth = _auth(root)
@@ -103,16 +103,16 @@ def test_upgrades_an_outdated_secrets_file_in_place(root, capsys):
         "old-client-secret",
         "old-cookie-secret",
     )
-    text = (root / sl.SECRETS).read_text()
+    text = (root / sl.SIGN_IN_TOML).read_text()
     assert "# my own comment" in text
     assert tomllib.loads(text)["other"] == {"keep": 1}
-    assert (root / f"{sl.SECRETS}.bak").read_text() == OLD_SECRETS
+    assert (root / f"{sl.SIGN_IN_TOML}.bak").read_text() == OLD_SECRETS
     out = capsys.readouterr().out
     assert "old-client-secret" not in out and "old-cookie-secret" not in out
 
 
 def test_extra_scopes_are_kept(root):
-    (root / sl.SECRETS).write_text(
+    (root / sl.SIGN_IN_TOML).write_text(
         OLD_SECRETS.replace("[other]", '[auth.client_kwargs]\nscope = "openid extra"\n[other]')
     )
     sl.main([], root, ANSWERS.get)
@@ -167,8 +167,8 @@ def test_check_and_missing_answers(root, capsys):
 @pytest.mark.parametrize(
     ("name", "text"),
     [
-        (sl.SECRETS, '[auth]\nclient_secret = "hush-hush\n'),
-        (sl.SECRETS, 'auth = "hush-hush"\n'),
+        (sl.SIGN_IN_TOML, '[auth]\nclient_secret = "hush-hush\n'),
+        (sl.SIGN_IN_TOML, 'auth = "hush-hush"\n'),
         (sl.API_ENV, "KEY='hush-hush\n"),
     ],
 )

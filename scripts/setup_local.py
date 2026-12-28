@@ -48,7 +48,7 @@ except ModuleNotFoundError as exc:
 ROOT = Path(__file__).resolve().parents[1]
 API_ENV = ".env"
 WEB_ENV = "frontend/.env"
-SECRETS = "frontend/.streamlit/secrets.toml"
+SIGN_IN_TOML = "frontend/.streamlit/secrets.toml"
 
 #: Start of every "fill me in" value in the example files.
 PLACEHOLDER_PREFIXES = ("your-", "replace-with", "change-me")
@@ -193,28 +193,28 @@ def upgrade_auth(auth, example_auth, report: Report) -> None:
         if key != "client_kwargs" and key not in auth:
             auth[key] = value
             if is_set(value):
-                report.change(SECRETS, f"added {key}")
+                report.change(SIGN_IN_TOML, f"added {key}")
 
     exposed = auth["expose_tokens"]
     exposed = [exposed] if isinstance(exposed, str) else list(exposed)
     if not {"id", "access"} <= set(exposed):
         auth["expose_tokens"] = ["id", "access"]
-        report.change(SECRETS, 'expose_tokens now includes "id" and "access"')
+        report.change(SIGN_IN_TOML, 'expose_tokens now includes "id" and "access"')
 
     wanted = example_auth["client_kwargs"]
     if "client_kwargs" not in auth:
         auth["client_kwargs"] = wanted
-        report.change(SECRETS, "added the Google scopes sudohire needs")
+        report.change(SIGN_IN_TOML, "added the Google scopes sudohire needs")
         return
     kwargs = auth["client_kwargs"]
     scopes = str(kwargs.get("scope", "")).split()
     lacking = [scope for scope in str(wanted["scope"]).split() if scope not in scopes]
     if lacking:
         kwargs["scope"] = " ".join(scopes + lacking)
-        report.change(SECRETS, "added Google scopes: " + ", ".join(lacking))
+        report.change(SIGN_IN_TOML, "added Google scopes: " + ", ".join(lacking))
     if "prompt" not in kwargs:
         kwargs["prompt"] = wanted["prompt"]
-        report.change(SECRETS, "added prompt")
+        report.change(SIGN_IN_TOML, "added prompt")
 
 
 # --- putting it together ------------------------------------------------------------
@@ -241,7 +241,7 @@ def build(root: Path, ask: Ask | None, report: Report) -> dict[str, str]:
     """Return the new text of each file. Reads only; ``ask`` None never prompts."""
     examples = {
         name: (root / f"{name}.example").read_text(encoding="utf-8")
-        for name in (API_ENV, WEB_ENV, SECRETS)
+        for name in (API_ENV, WEB_ENV, SIGN_IN_TOML)
     }
     texts = {}
     for name, example in examples.items():
@@ -272,13 +272,13 @@ def build(root: Path, ask: Ask | None, report: Report) -> dict[str, str]:
     if retired:
         report.notes.append(f"{API_ENV}: no longer used, safe to delete: {', '.join(retired)}")
 
-    doc = parse_toml(texts[SECRETS], SECRETS)
-    example_auth = parse_toml(examples[SECRETS], f"{SECRETS}.example")["auth"]
+    doc = parse_toml(texts[SIGN_IN_TOML], SIGN_IN_TOML)
+    example_auth = parse_toml(examples[SIGN_IN_TOML], f"{SIGN_IN_TOML}.example")["auth"]
     if "auth" not in doc:
         doc["auth"] = tomlkit.table()
     auth = doc["auth"]
     if not isinstance(auth, Mapping) or not isinstance(auth.get("client_kwargs", {}), Mapping):
-        raise SetupError(f"{SECRETS}: auth and auth.client_kwargs must be tables.")
+        raise SetupError(f"{SIGN_IN_TOML}: auth and auth.client_kwargs must be tables.")
     upgrade_auth(auth, example_auth, report)
 
     def obtain(question: Question, *current: object) -> str | None:
@@ -304,7 +304,7 @@ def build(root: Path, ask: Ask | None, report: Report) -> dict[str, str]:
     def set_auth(key: str, value: str | None) -> None:
         if value is not None and auth[key] != value:
             auth[key] = value
-            report.change(SECRETS, f"set {key}")
+            report.change(SIGN_IN_TOML, f"set {key}")
 
     api, web = envs[API_ENV], envs[WEB_ENV]
     project = obtain(PROJECT_ID, web.get("FIREBASE_PROJECT_ID"), api.get("FIREBASE_PROJECT_ID"))
@@ -318,17 +318,17 @@ def build(root: Path, ask: Ask | None, report: Report) -> dict[str, str]:
     set_auth("client_secret", obtain(CLIENT_SECRET, auth["client_secret"]))
     if not is_set(auth["cookie_secret"]):
         auth["cookie_secret"] = secrets.token_urlsafe(48)
-        report.change(SECRETS, "generated cookie_secret")
+        report.change(SIGN_IN_TOML, "generated cookie_secret")
 
     new = {name: edit_env(texts[name], examples[name], updates[name]) for name in updates}
-    new[SECRETS] = tomlkit.dumps(doc)
+    new[SIGN_IN_TOML] = tomlkit.dumps(doc)
 
     # Read the result back before anything is written.
     for name, values in updates.items():
         if parse_env(new[name], name) != {**envs[name], **values}:
             raise SetupError(f"{name} could not be updated safely. Nothing was changed.")
-    if parse_toml(new[SECRETS], SECRETS).unwrap() != doc.unwrap():
-        raise SetupError(f"{SECRETS} could not be updated safely. Nothing was changed.")
+    if parse_toml(new[SIGN_IN_TOML], SIGN_IN_TOML).unwrap() != doc.unwrap():
+        raise SetupError(f"{SIGN_IN_TOML} could not be updated safely. Nothing was changed.")
     return new
 
 
@@ -368,7 +368,7 @@ def shell_overrides(new: Mapping[str, str], environ: Mapping[str, str]) -> list[
 
 
 def print_report(report: Report, check: bool) -> None:
-    for name in (API_ENV, WEB_ENV, SECRETS):
+    for name in (API_ENV, WEB_ENV, SIGN_IN_TOML):
         changes = report.changes.get(name)
         print(f"{name}: {'needs changes' if check else 'updated'}" if changes else f"{name}: ok")
         for change in changes or ():
